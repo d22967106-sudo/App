@@ -24,8 +24,11 @@ export function modeName(m: TravelMode): string {
 
 /** 平均時速低於這個＝走路 */
 export const WALK_MAX_KMH = 7
-/** 最高時速超過這個＝搭火車／高鐵或走國道，不貼齊 */
-export const RAIL_MIN_KMH = 90
+/**
+ * 最高時速超過這個＝搭火車／高鐵，不貼齊。
+ * 以前是 90：2026-12-03 開車走台9線最快 90.1 km/h 就被當成火車、整段畫直線，改成 120
+ */
+export const RAIL_MIN_KMH = 120
 /** 移動距離少於這個（公尺）不算一段 */
 export const MIN_LEG_M = 80
 /** 少於這個距離的段要通過「真的有走開」的檢查（以前一律不算，短距離走路會不見） */

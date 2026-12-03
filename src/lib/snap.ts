@@ -20,6 +20,11 @@ const COSTING: Record<Exclude<TravelMode, 'none'>, string> = {
 
 /** 一次最多送幾個點（太長就切幾段，網址才不會太長） */
 const CHUNK = 250
+/**
+ * 貼齊結果快取 key 的開頭。snap3：2026-11-22 改成不管單行道與迴轉限制；
+ * snap4：2026-12-03 改成讀斷開處之後的段（以前只存到第一段），以前存的結果要重算
+ */
+const SNAP_KEY = 'snap4'
 /** 失敗後多久再試 */
 const RETRY_MS = 60 * 60 * 1000
 
@@ -109,22 +114,57 @@ function medianAccuracy(points: TrackPoint[]): number {
  */
 const IGNORE_RULES = { ignore_oneways: true, ignore_restrictions: true, ignore_access: true }
 
+type VTrip = { legs?: { shape: string }[] }
+
+function tripLine(trip: VTrip | undefined): GeoPoint[] {
+  return (trip?.legs ?? []).flatMap((l, i) => {
+    const pts = decodePolyline(l.shape)
+    return i ? pts.slice(1) : pts
+  })
+}
+
+/**
+ * 回傳一段或好幾段線。trace_route 中間有接不起來的地方（官方文件：discontinuity，例如隧道裡沒有定位、
+ * 兩點相距超過 breakage_distance 預設 2000 m）時，第一段在 trip、後面的段依序放在 alternates。
+ */
+async function valhallaPieces(
+  endpoint: 'trace_route' | 'route',
+  body: { costing: string } & Record<string, unknown>,
+  fetcher: typeof fetch,
+  obeyRules = false,
+): Promise<GeoPoint[][]> {
+  if (body.costing !== 'pedestrian' && !obeyRules) body = { ...body, costing_options: { [body.costing]: IGNORE_RULES } }
+  const res = await throttled(() => fetcher(`${VALHALLA_BASE}/${endpoint}?json=${encodeURIComponent(JSON.stringify(body))}`))
+  if (!res.ok) throw new Error(`Valhalla ${res.status}`)
+  const data = (await res.json()) as { trip?: VTrip; alternates?: { trip?: VTrip }[] }
+  const first = tripLine(data.trip)
+  if (first.length < 2) throw new Error('Valhalla 沒有回傳路線')
+  // route 沒有要求替代路線，alternates 只會出現在 trace_route 的斷開處
+  const rest = endpoint === 'trace_route' ? (data.alternates ?? []).map((a) => tripLine(a.trip)).filter((l) => l.length >= 2) : []
+  return [first, ...rest]
+}
+
 async function valhalla(
   endpoint: 'trace_route' | 'route',
   body: { costing: string } & Record<string, unknown>,
   fetcher: typeof fetch,
   obeyRules = false,
 ): Promise<GeoPoint[]> {
-  if (body.costing !== 'pedestrian' && !obeyRules) body = { ...body, costing_options: { [body.costing]: IGNORE_RULES } }
-  const res = await throttled(() => fetcher(`${VALHALLA_BASE}/${endpoint}?json=${encodeURIComponent(JSON.stringify(body))}`))
-  if (!res.ok) throw new Error(`Valhalla ${res.status}`)
-  const data = (await res.json()) as { trip?: { legs?: { shape: string }[] } }
-  const legs = data.trip?.legs ?? []
-  if (!legs.length) throw new Error('Valhalla 沒有回傳路線')
-  return legs.flatMap((l, i) => {
-    const pts = decodePolyline(l.shape)
-    return i ? pts.slice(1) : pts
-  })
+  return (await valhallaPieces(endpoint, body, fetcher, obeyRules))[0]
+}
+
+/** 斷開的兩段之間：沿道路規劃接起來（隧道裡沒定位通常就是這樣）；規劃失敗或繞太遠就直線接 */
+async function bridge(a: GeoPoint, b: GeoPoint, costing: string, fetcher: typeof fetch): Promise<GeoPoint[]> {
+  const straight = distanceM(a, b)
+  if (straight < 30) return [a, b]
+  try {
+    const loc = (p: GeoPoint) => ({ lat: Math.round(p.lat * 1e6) / 1e6, lon: Math.round(p.lng * 1e6) / 1e6, type: 'break' })
+    const line = await valhalla('route', { locations: [loc(a), loc(b)], costing }, fetcher)
+    if (lengthM(line) <= Math.max(straight * 2, straight + 1000)) return [a, ...line, b]
+  } catch {
+    /* 直線接 */
+  }
+  return [a, b]
 }
 
 /**
@@ -146,7 +186,14 @@ async function traceChunk(points: TrackPoint[], costing: string, fetcher: typeof
     durations: points.slice(1).map((p, i) => Math.max(0, Math.round((p.time - points[i].time) / 1000))),
     trace_options,
   }
-  return valhalla('trace_route', body, fetcher)
+  const pieces = await valhallaPieces('trace_route', body, fetcher)
+  // 以前只拿第一段，斷開處之後整段都變成點對點直線（2026-12-03 蘇花公路）
+  const out = [...pieces[0]]
+  for (const piece of pieces.slice(1)) {
+    const gap = await bridge(out[out.length - 1], piece[0], costing, fetcher)
+    out.push(...gap.slice(1, -1), ...piece)
+  }
+  return out
 }
 
 /** 規劃路線時最多用幾個點（Valhalla 公共伺服器的地點數有上限，保守用 20） */
@@ -323,14 +370,14 @@ function lengthM(pts: GeoPoint[]): number {
 /** 除錯：這段移動存在手機上的「貼齊服務原始回傳」（還沒對回實際的點），沒有就 null */
 export async function getSnapCache(points: TrackPoint[], mode: TravelMode): Promise<GeoPoint[] | null> {
   if (mode === 'none' || points.length < 2) return null
-  const hit = await getMeta<Cached>(`snap3.${mode}.${hashPoints(points)}`)
+  const hit = await getMeta<Cached>(`${SNAP_KEY}.${mode}.${hashPoints(points)}`)
   return hit && 'pts' in hit ? hit.pts.map(([lat, lng]) => ({ lat, lng })) : null
 }
 
 /** 只看快取的貼齊結果（不連網；旅程列表的小縮圖用） */
 export async function snapLegCached(points: TrackPoint[], mode: TravelMode): Promise<GeoPoint[] | null> {
   if (mode === 'none' || points.length < 2) return null
-  const hit = await getMeta<Cached>(`snap3.${mode}.${hashPoints(points)}`)
+  const hit = await getMeta<Cached>(`${SNAP_KEY}.${mode}.${hashPoints(points)}`)
   return hit && 'pts' in hit ? tidySnapped(hit.pts.map(([lat, lng]) => ({ lat, lng })), points) : null
 }
 
@@ -340,8 +387,7 @@ export async function snapLegCached(points: TrackPoint[], mode: TravelMode): Pro
  */
 export async function snapLeg(points: TrackPoint[], mode: TravelMode, fetcher: typeof fetch = fetch): Promise<GeoPoint[] | null> {
   if (mode === 'none' || points.length < 2) return null
-  // snap3：2026-11-22 改成不管單行道與迴轉限制，以前存的結果要重算
-  const key = `snap3.${mode}.${hashPoints(points)}`
+  const key = `${SNAP_KEY}.${mode}.${hashPoints(points)}`
   const hit = await getMeta<Cached>(key)
   if (hit && 'pts' in hit) return tidySnapped(hit.pts.map(([lat, lng]) => ({ lat, lng })), points)
   if (hit && 'failAt' in hit && Date.now() - hit.failAt < RETRY_MS) return null

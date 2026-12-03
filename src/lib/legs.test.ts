@@ -159,6 +159,30 @@ describe('貼齊道路', () => {
     expect(await snapLeg(pts.slice(0, 8), 'walk', bad)).toBeNull()
   }, 10000)
 
+  it('比對中間斷開（隧道裡沒定位）：後面的段在 alternates 也要用，中間沿道路接起來（2026-12-03 蘇花公路）', async () => {
+    // 往東騎 6 個點，第 3、4 點之間是隧道（相距約 2.5 km）
+    const pts = [0, 1, 2, 3, 4, 5].map((k) => at('2026-12-03', `11:3${k}`, { lat: 24.2, lng: 121.66 + k * 0.008 + (k >= 3 ? 0.02 : 0) }, 5))
+    const line = (a: number, b: number) => [a, (a + b) / 2, b].map((k) => ({ lat: 24.2, lng: 121.66 + k * 0.008 + (k >= 3 ? 0.02 : 0) }))
+    const urls: string[] = []
+    const fake = (async (url: string) => {
+      urls.push(decodeURIComponent(url))
+      if (url.includes('/trace_route'))
+        return new Response(JSON.stringify({
+          trip: { legs: [{ shape: encodePolyline(line(0, 2)) }] },
+          alternates: [{ trip: { legs: [{ shape: encodePolyline(line(3, 5)) }] } }],
+        }))
+      // 隧道：沿道路規劃（中間經過一個點）
+      return new Response(JSON.stringify({ trip: { legs: [{ shape: encodePolyline([pts[2], { lat: 24.2005, lng: 121.69 }, pts[3]]) }] } }))
+    }) as unknown as typeof fetch
+    const r = await snapLeg(pts, 'scooter', fake)
+    expect(r).not.toBeNull()
+    expect(urls.some((u) => u.startsWith('https://valhalla1.openstreetmap.de/route?json='))).toBe(true)
+    // 每個點都在線上，最後一段（隧道後）也是貼齊的線，不是只到第一段
+    expect(pts.every((q) => distToLine(r!, q) <= 5)).toBe(true)
+    expect(r!.some((p) => Math.abs(p.lat - 24.2005) < 1e-6)).toBe(true)
+    expect(r!.length).toBeGreaterThan(pts.length)
+  }, 10000)
+
   it('走路點稀疏、誤差大：比對時告訴 Valhalla 精確度；比對失敗就沿道路規劃路線串起來', async () => {
     const walk = [0, 1, 2, 3, 4].map((k) => at('2026-11-23', `09:0${k}`, lerp(home, { lat: home.lat, lng: home.lng - 0.0015 }, k / 4), 50))
     const urls: string[] = []
