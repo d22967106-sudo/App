@@ -26,7 +26,7 @@ import { isDateKey, shiftDate, toDateKey } from '../lib/ledger'
 import { canRecordVideo, recordVideo, renderPoster, type PosterBasemap, type PosterInput, type PosterRatio, type VideoPhotoSrc, type VideoResult } from '../lib/poster'
 import { drawnDayRoute } from '../lib/dayRoute'
 import { onRouteSettingsChange } from '../lib/snap'
-import { AUTO_PHOTO_SEC, estimateVideoBytes, photoFractions, PHOTO_SEC_CHOICES, planVideo, videoBitrate } from '../lib/posterTimeline'
+import { AUTO_PHOTO_SEC, estimateVideoBytes, photoFractions, PHOTO_SEC_CHOICES, placeGroups, planVideo, videoBitrate } from '../lib/posterTimeline'
 import { formatBytes } from '../lib/usage'
 import {
   dayColor,
@@ -773,7 +773,9 @@ function PosterPage({ id }: { id: string }) {
     const all = await tripPhotos(data.trip)
     // 路線畫到照片拍的地方才停下來放照片
     const at = photoFractions(input.days.map((d) => d.route), all)
-    let plan = planVideo(input.days.length, all.map((x) => x.day), length, { photoSec, at })
+    // 同一個地方拍的一組：一張接一張翻
+    const group = placeGroups(all)
+    let plan = planVideo(input.days.length, all.map((x) => x.day), length, { photoSec, at, group })
     const chosen = plan.photos.map((p) => all[p.src])
     // 先看要下載幾張，問過再開始
     const recs = await Promise.all(chosen.map((c) => getPhoto(c.id)))
@@ -815,7 +817,7 @@ function PosterPage({ id }: { id: string }) {
       if (small) toast(`${small} 張照片拿不到大圖，先用縮圖（會比較糊）；有網路時重新錄製會比較清楚`, 5000)
       if (keep.length < chosen.length) {
         toast(`${chosen.length - keep.length} 張照片拿不到，影片裡先不放`, 3500)
-        plan = planVideo(input.days.length, keep.map((i) => chosen[i].day), length, { photoSec, at: keep.map((i) => at[plan.photos[i].src]) })
+        plan = planVideo(input.days.length, keep.map((i) => chosen[i].day), length, { photoSec, at: keep.map((i) => at[plan.photos[i].src]), group: keep.map((i) => group[plan.photos[i].src]) })
       }
       setRecDuration(plan.duration)
       setRecording(0)
@@ -914,7 +916,7 @@ function PosterPage({ id }: { id: string }) {
         )}
         {mode === 'video' && length === 'auto' && (
           <div className="kv">
-            <span>每張照片</span>
+            <span>照片停留</span>
             <div className="segmented small three" role="group" aria-label="每張照片停留">
               {PHOTO_SEC_CHOICES.map((n) => (
                 <button key={n} aria-pressed={photoSec === n} disabled={isRecording} onClick={() => setPhotoSec(n)}>

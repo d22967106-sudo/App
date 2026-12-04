@@ -23,11 +23,15 @@ export interface FrameState {
 export const INTRO = 1.5
 export const OUTRO = 3
 /**
- * 自動判斷：每張照片停多久（預設；畫面上可以選 PHOTO_SEC_CHOICES）、每天畫路線多久、最長幾秒。
- * 2026-12-04 使用者覺得 1.2 秒一張、一天 1.5 秒太快 → 照片預設 3 秒、一天 3 秒
+ * 自動判斷：每張照片「定住不動」幾秒（預設；畫面上可以選 PHOTO_SEC_CHOICES）、每天畫路線多久、最長幾秒。
+ * 2026-12-04 使用者覺得 1.2 秒一張、一天 1.5 秒太快 → 一天 3 秒；之後又說照片停留抓 1.5 秒
  */
-export const AUTO_PHOTO_SEC = 3
-export const PHOTO_SEC_CHOICES = [2, 3, 5] as const
+export const AUTO_PHOTO_SEC = 1.5
+export const PHOTO_SEC_CHOICES = [1.5, 3, 5] as const
+/** 照片前後的動畫：一個地點的第一張先從地圖飛出來、每張滑開翻頁、最後一張縮回地圖（不算在定住的秒數裡） */
+export const PHOTO_IN = 0.45
+export const PHOTO_TURN = 0.6
+export const PHOTO_OUT = 0.45
 export const AUTO_DAY_SEC = 3
 export const AUTO_MAX_SEC = 600
 export const AUTO_MIN_SEC = 10
@@ -39,10 +43,25 @@ const FIXED_PHOTO_MAX = 1.5
 export interface VideoPlan {
   duration: number
   /** 要放進影片的照片：原本清單的第幾張、第幾天（照時間排好）、在那天路線上的位置（0～1，沒有地點＝null） */
-  photos: { src: number; day: number; at: number | null }[]
+  /** first／last：這個地點的第一張、最後一張（同一個地方拍的好幾張一張接一張翻） */
+  photos: { src: number; day: number; at: number | null; first: boolean; last: boolean }[]
+  /** 每張照片定住不動的秒數（前後的動畫另外算，見 photoSlot） */
   photoSec: number
   /** 每天畫路線的秒數（不含照片） */
   daySec: number
+}
+
+/** 每張照片在影片裡總共占幾秒：定住的秒數＋飛出來／翻頁／縮回的動畫 */
+export function photoSlot(plan: Pick<VideoPlan, 'photos' | 'photoSec'>, k: number): number {
+  const ph = plan.photos[k]
+  return plan.photoSec + PHOTO_TURN + (ph.first ? PHOTO_IN : 0) + (ph.last ? PHOTO_OUT : 0)
+}
+
+/** 同一個地方拍的照片分成一組（照時間排好，跟前一張同一個地方＝同一組） */
+export function placeGroups(photos: { day: number; loc: GeoPoint | null }[]): number[] {
+  const out: number[] = []
+  photos.forEach((ph, i) => out.push(i > 0 && samePlace(photos[i - 1], ph) ? out[i - 1] : i))
+  return out
 }
 
 /** 從 n 個裡平均挑 k 個（留頭尾） */
@@ -62,30 +81,37 @@ export function planVideo(
   nDays: number,
   photoDays: number[],
   length: number | 'auto',
-  opts: { photoSec?: number; at?: (number | null)[] } = {},
+  opts: { photoSec?: number; at?: (number | null)[]; group?: number[] } = {},
 ): VideoPlan {
   const days = Math.max(1, nDays)
-  const pick = (idx: number[]) => idx.map((i) => ({ src: i, day: photoDays[i], at: opts.at?.[i] ?? null }))
+  const pick = (idx: number[]) => {
+    // 挑出來的照片裡，前後同一組（同一天、同一個地方）就接著翻
+    const same = (a: number | undefined, b: number | undefined) =>
+      a != null && b != null && photoDays[a] === photoDays[b] && opts.group != null && opts.group[a] === opts.group[b]
+    return idx.map((i, k) => ({ src: i, day: photoDays[i], at: opts.at?.[i] ?? null, first: !same(idx[k - 1], i), last: !same(i, idx[k + 1]) }))
+  }
+  const extras = (photos: VideoPlan['photos']) => photos.reduce((sum, _, k) => sum + photoSlot({ photos, photoSec: 0 }, k), 0)
+  const maxExtra = PHOTO_IN + PHOTO_TURN + PHOTO_OUT
   if (length === 'auto') {
     const per = opts.photoSec ?? AUTO_PHOTO_SEC
     const fixed = INTRO + OUTRO + days * AUTO_DAY_SEC
-    const room = Math.max(0, Math.floor((AUTO_MAX_SEC - fixed) / per))
-    const idx = pickEvenly(photoDays.length, room)
-    const raw = fixed + idx.length * per
-    const duration = Math.min(AUTO_MAX_SEC, Math.max(AUTO_MIN_SEC, raw))
+    const room = Math.max(0, Math.floor((AUTO_MAX_SEC - fixed) / (per + maxExtra)))
+    const photos = pick(pickEvenly(photoDays.length, room))
+    const photoTime = photos.length * per + extras(photos)
+    const duration = Math.min(AUTO_MAX_SEC, Math.max(AUTO_MIN_SEC, fixed + photoTime))
     // 太短時拉長畫路線的時間補到 10 秒
-    const daySec = (duration - INTRO - OUTRO - idx.length * per) / days
-    return { duration, photos: pick(idx), photoSec: per, daySec }
+    const daySec = (duration - INTRO - OUTRO - photoTime) / days
+    return { duration, photos, photoSec: per, daySec }
   }
   const avail = Math.max(1, length - INTRO - OUTRO)
   const budget = photoDays.length ? avail * FIXED_PHOTO_SHARE : 0
-  const idx = pickEvenly(photoDays.length, Math.floor(budget / FIXED_PHOTO_MIN))
-  const photoSec = idx.length ? Math.min(FIXED_PHOTO_MAX, budget / idx.length) : 0
+  const photos = pick(pickEvenly(photoDays.length, Math.floor(budget / (FIXED_PHOTO_MIN + maxExtra))))
+  const photoSec = photos.length ? Math.min(FIXED_PHOTO_MAX, (budget - extras(photos)) / photos.length) : 0
   return {
     duration: length,
-    photos: pick(idx),
+    photos,
     photoSec,
-    daySec: (avail - idx.length * photoSec) / days,
+    daySec: (avail - photos.length * photoSec - extras(photos)) / days,
   }
 }
 
@@ -191,8 +217,9 @@ function schedule(nDays: number, plan: VideoPlan): Seg[] {
     }
     for (let k = 0; k < mine.length; k++) {
       draw(stops[k])
-      segs.push({ kind: 'photo', day: d, index: mine[k].i, t0: t, t1: t + plan.photoSec })
-      t += plan.photoSec
+      const len = photoSlot(plan, mine[k].i)
+      segs.push({ kind: 'photo', day: d, index: mine[k].i, t0: t, t1: t + len })
+      t += len
     }
     draw(1)
   }
@@ -271,7 +298,7 @@ export function videoFrameAt(p: { input: PosterInput; days: { day: PosterDay }[]
 
 /** 預估影片檔案大小（位元組）：照片多的影片畫面變化多，比較大 */
 export function estimateVideoBytes(plan: VideoPlan, bitsPerSec: number): number {
-  const photoTime = plan.photos.length * plan.photoSec
+  const photoTime = plan.photos.reduce((sum, _, k) => sum + photoSlot(plan, k), 0)
   const still = plan.duration - photoTime
   // 地圖幾乎不動的部分約 0.6 Mbps；照片彈出、換張的部分約用到上限的一半
   return Math.round((still * 600_000 + photoTime * bitsPerSec * 0.5) / 8)

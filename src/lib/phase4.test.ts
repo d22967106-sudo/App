@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { calendarDays, categoryTotals, comparePeriod, eachDate, expenseSeries, firstWeekday, shiftMonth, sumExpenseUntil } from './stats'
 import { dayColor, dayDashed, dayTitle, formatTripRange, mergeTrips, normalizeSegments, tripDates, tripDaysText, guessHome, guessTripName, suggestTrips, summarizeTrip } from './trips'
 import { formatBytes, yearsLeft, yearsText } from './usage'
-import { AUTO_MAX_SEC, photoFractions, pickEvenly, planVideo, samePlace, videoFrameAt } from './posterTimeline'
+import { AUTO_MAX_SEC, photoFractions, photoSlot, pickEvenly, placeGroups, planVideo, samePlace, videoFrameAt } from './posterTimeline'
 import type { PosterInput } from './poster'
 import type { Entry, TrackPoint, Trip } from './types'
 
@@ -262,11 +262,11 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
   } as PosterInput
   const p = { input, days: input.days.map((d) => ({ day: d, pts: [], cum: [0] })) }
 
-  it('依照片張數決定長度：每張 3 秒（可選）＋每天 3 秒＋開場結尾', () => {
+  it('依照片張數決定長度：每張定住 1.5 秒（可選）＋前後動畫 1.5 秒＋每天 3 秒＋開場結尾', () => {
     const plan = planVideo(2, [0, 0, 1, 1], 'auto')
     expect(plan.photos).toHaveLength(4)
     expect(plan.duration).toBeCloseTo(1.5 + 3 + 2 * 3 + 4 * 3)
-    expect(planVideo(2, [0, 0, 1, 1], 'auto', { photoSec: 5 }).duration).toBeCloseTo(1.5 + 3 + 2 * 3 + 4 * 5)
+    expect(planVideo(2, [0, 0, 1, 1], 'auto', { photoSec: 5 }).duration).toBeCloseTo(1.5 + 3 + 2 * 3 + 4 * 6.5)
     // 沒照片也至少 10 秒
     expect(planVideo(2, [], 'auto').duration).toBeCloseTo(1.5 + 3 + 2 * 3)
     expect(planVideo(1, [], 'auto').duration).toBe(10)
@@ -286,8 +286,10 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
   it('固定 15 秒：照片最多占 6 成時間', () => {
     const plan = planVideo(2, Array(30).fill(0), 15)
     expect(plan.duration).toBe(15)
-    expect(plan.photos.length * plan.photoSec).toBeLessThanOrEqual((15 - 4.5) * 0.6 + 1e-9)
+    const total = plan.photos.reduce((sum, _, k) => sum + photoSlot(plan, k), 0)
+    expect(total).toBeLessThanOrEqual((15 - 4.5) * 0.6 + 1e-9)
     expect(plan.photoSec).toBeGreaterThanOrEqual(1)
+    expect(plan.daySec).toBeGreaterThan(0)
   })
 
   it('畫到照片時路線停住、照片彈出；播過的照片留在地圖上', () => {
@@ -354,5 +356,14 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
     // 第 1 張結束的下一刻就是第 2 張（中間沒有畫路線的空檔）
     const t1 = 1.5 + 3 * at[0]! + 3
     expect(videoFrameAt(p, t1 + 0.01, plan).photo?.index).toBe(1)
+    // 分組後：同一組的第一張不縮回、第二張不飛出來，定住的時間都一樣是 1.5 秒
+    const group = placeGroups([a, b, c])
+    expect(group).toEqual([0, 0, 2])
+    const g = planVideo(1, [0, 0, 0], 'auto', { at, group })
+    expect(g.photos.map((x) => [x.first, x.last])).toEqual([[true, false], [false, true], [true, true]])
+    expect(photoSlot(g, 0)).toBeCloseTo(1.5 + 0.45 + 0.6)
+    expect(photoSlot(g, 1)).toBeCloseTo(1.5 + 0.6 + 0.45)
+    expect(photoSlot(g, 2)).toBeCloseTo(1.5 + 0.45 + 0.6 + 0.45)
+    expect(g.duration).toBeCloseTo(1.5 + 3 + 3 + 2.55 * 2 + 3)
   })
 })

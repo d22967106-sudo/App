@@ -3,7 +3,7 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&ur
 import { MAP_STYLES, type VectorStyle } from './mapStyles'
 import type { GeoPoint } from './types'
 import type { StyleSpec } from './vectorStyle'
-import { samePlace, videoBitrate, videoFrameAt, type FrameState, type VideoPlan } from './posterTimeline'
+import { PHOTO_IN, PHOTO_OUT, PHOTO_TURN, videoBitrate, videoFrameAt, type FrameState, type VideoPlan } from './posterTimeline'
 
 export { videoFrameAt }
 
@@ -682,9 +682,11 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
   const t = ph.phase * T
   const first = !m.same[i]
   const last = !m.same[i + 1]
-  const flyT = first ? Math.min(0.45, T * 0.18) : 0
-  const turnT = turnStyle === 'slide' ? Math.min(0.6, T * 0.25) : Math.min(1.2, T * 0.4)
-  const outT = last ? Math.min(0.45, T * 0.18) : 0
+  // 動畫秒數固定（photoSlot 已經把它們加在定住的秒數外面）；太短時等比例縮
+  const k0 = Math.min(1, T / ((first ? PHOTO_IN : 0) + PHOTO_TURN + (last ? PHOTO_OUT : 0) + 0.3))
+  const flyT = first ? PHOTO_IN * k0 : 0
+  const turnT = PHOTO_TURN * k0
+  const outT = last ? PHOTO_OUT * k0 : 0
   // 同一個地方的第一張決定歪的角度，翻頁時整疊不動
   let g0 = i
   while (g0 > 0 && m.same[g0]) g0--
@@ -1014,7 +1016,7 @@ export async function recordVideo(
     pins: [],
     locs: photos.map((x) => x.loc),
     captions: photos.map((x) => x.caption ?? ''),
-    same: photos.map((x, i) => i > 0 && samePlace({ day: plan.photos[i - 1].day, loc: photos[i - 1].loc }, { day: plan.photos[i].day, loc: x.loc })),
+    same: plan.photos.map((x) => !x.first),
   }
   for (let i = 0; i < photos.length; i++) {
     if (hooks.signal?.aborted) throw new DOMException('已取消', 'AbortError')
