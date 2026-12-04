@@ -504,7 +504,6 @@ export function setTurnStyle(s: TurnStyle) {
   turnStyle = s
 }
 
-const smooth = (x: number) => x * x * (3 - 2 * x)
 const easeInOutSine = (x: number) => -(Math.cos(Math.PI * x) - 1) / 2
 
 /** 上面那頁先畫到這張暫存畫布（3D 翻頁、滑走用），只留一張重複用 */
@@ -652,21 +651,16 @@ function flip3d(ctx: CanvasRenderingContext2D, W: number, H: number, p: number, 
 /** 滑走：上面那頁往左上滑出去、微微轉，底下那頁慢慢亮起來 */
 function slideAway(ctx: CanvasRenderingContext2D, W: number, H: number, p: number, drawTop: (c: CanvasRenderingContext2D) => void) {
   if (p >= 1) return
-  // 先輕輕「拿起來」（影子慢慢變大、微微放大），再沿著一道弧滑走；
-  // 影子和底下的暗度都從 0 開始，第一格不會突然跳
-  const lift = smooth(Math.min(1, p / 0.35))
-  const away = 1 - smooth(Math.min(1, Math.max(0, (p - 0.55) / 0.45)))
-  ctx.fillStyle = `rgba(30, 20, 12, ${0.2 * lift * away})`
+  // 直接沿一道弧滑走；底下暗度從 0 漸變，影子跟原本頁面一樣，第一格不會跳
+  ctx.fillStyle = `rgba(30, 20, 12, ${0.18 * Math.sin(Math.PI * p)})`
   ctx.fillRect(-W / 2, -H / 2, W, H)
   ctx.save()
   ctx.translate(-W * 1.45 * p, -H * (0.1 * Math.sin(Math.PI * p * 0.5) + 0.04 * p))
   ctx.rotate(-0.13 * p * p)
-  const s = 1 + 0.03 * lift
-  ctx.scale(s, s)
-  ctx.shadowColor = `rgba(20, 14, 10, ${0.22 + 0.12 * lift})`
-  ctx.shadowBlur = 8 + 36 * lift
-  ctx.shadowOffsetX = 1 + 5 * lift
-  ctx.shadowOffsetY = 3 + 17 * lift
+  ctx.shadowColor = 'rgba(20, 14, 10, 0.22)'
+  ctx.shadowBlur = 8
+  ctx.shadowOffsetX = 1
+  ctx.shadowOffsetY = 3
   ctx.drawImage(renderTop(W, H, drawTop), -W / 2, -H / 2, W, H)
   ctx.restore()
 }
@@ -689,7 +683,7 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
   const first = !m.same[i]
   const last = !m.same[i + 1]
   const flyT = first ? Math.min(0.45, T * 0.18) : 0
-  const turnT = turnStyle === 'slide' ? Math.min(1.5, T * 0.45) : Math.min(1.2, T * 0.4)
+  const turnT = turnStyle === 'slide' ? Math.min(0.8, T * 0.3) : Math.min(1.2, T * 0.4)
   const outT = last ? Math.min(0.45, T * 0.18) : 0
   // 同一個地方的第一張決定歪的角度，翻頁時整疊不動
   let g0 = i
