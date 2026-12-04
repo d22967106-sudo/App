@@ -262,10 +262,10 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
   } as PosterInput
   const p = { input, days: input.days.map((d) => ({ day: d, pts: [], cum: [0] })) }
 
-  it('依照片張數決定長度：每張定住 1.5 秒（可選）＋前後動畫 1.5 秒＋每天 3 秒＋開場結尾', () => {
+  it('依照片張數決定長度：每張定住 0.75 秒（可選）＋前後動畫 1.5 秒＋每天 3 秒＋開場結尾', () => {
     const plan = planVideo(2, [0, 0, 1, 1], 'auto')
     expect(plan.photos).toHaveLength(4)
-    expect(plan.duration).toBeCloseTo(1.5 + 3 + 2 * 3 + 4 * 3)
+    expect(plan.duration).toBeCloseTo(1.5 + 3 + 2 * 3 + 4 * (0.75 + 1.5))
     expect(planVideo(2, [0, 0, 1, 1], 'auto', { photoSec: 5 }).duration).toBeCloseTo(1.5 + 3 + 2 * 3 + 4 * 6.5)
     // 沒照片也至少 10 秒
     expect(planVideo(2, [], 'auto').duration).toBeCloseTo(1.5 + 3 + 2 * 3)
@@ -293,7 +293,7 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
   })
 
   it('畫到照片時路線停住、照片彈出；播過的照片留在地圖上', () => {
-    const plan = planVideo(2, [0, 0, 1, 1], 'auto')
+    const plan = planVideo(2, [0, 0, 1, 1], 'auto', { photoSec: 1.5 })
     // 沒有地點：第 1 天平均排：畫 1 秒 → 照片 3 秒 → 畫 1 秒 → 照片 3 秒 → 畫 1 秒
     const during = videoFrameAt(p, 1.5 + 1 + 1.5, plan)
     expect(during.photo?.index).toBe(0)
@@ -352,14 +352,14 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
     expect(samePlace(a, { ...b, day: 1 })).toBe(false)
     const at = photoFractions([route], [a, b, c])
     expect(at[1]).toBe(at[0])
-    const plan = planVideo(1, [0, 0, 0], 'auto', { at })
+    const plan = planVideo(1, [0, 0, 0], 'auto', { at, photoSec: 1.5 })
     // 第 1 張結束的下一刻就是第 2 張（中間沒有畫路線的空檔）
     const t1 = 1.5 + 3 * at[0]! + 3
     expect(videoFrameAt(p, t1 + 0.01, plan).photo?.index).toBe(1)
     // 分組後：同一組的第一張不縮回、第二張不飛出來，定住的時間都一樣是 1.5 秒
     const group = placeGroups([a, b, c])
     expect(group).toEqual([0, 0, 2])
-    const g = planVideo(1, [0, 0, 0], 'auto', { at, group })
+    const g = planVideo(1, [0, 0, 0], 'auto', { at, group, photoSec: 1.5 })
     expect(g.photos.map((x) => [x.first, x.last])).toEqual([[true, false], [false, true], [true, true]])
     expect(photoSlot(g, 0)).toBeCloseTo(1.5 + 0.45 + 0.6)
     expect(photoSlot(g, 1)).toBeCloseTo(1.5 + 0.6 + 0.45)

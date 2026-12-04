@@ -24,10 +24,10 @@ export const INTRO = 1.5
 export const OUTRO = 3
 /**
  * 自動判斷：每張照片「定住不動」幾秒（預設；畫面上可以選 PHOTO_SEC_CHOICES）、每天畫路線多久、最長幾秒。
- * 2026-12-04 使用者覺得 1.2 秒一張、一天 1.5 秒太快 → 一天 3 秒；之後又說照片停留抓 1.5 秒
+ * 2026-12-04 使用者覺得 1.2 秒一張、一天 1.5 秒太快 → 一天 3 秒；之後又說照片停留抓 1.5 秒、再改 0.75 秒
  */
-export const AUTO_PHOTO_SEC = 1.5
-export const PHOTO_SEC_CHOICES = [1.5, 3, 5] as const
+export const AUTO_PHOTO_SEC = 0.75
+export const PHOTO_SEC_CHOICES = [0.75, 1.5, 3] as const
 /** 照片前後的動畫：一個地點的第一張先從地圖飛出來、每張滑開翻頁、最後一張縮回地圖（不算在定住的秒數裡） */
 export const PHOTO_IN = 0.45
 export const PHOTO_TURN = 0.6
