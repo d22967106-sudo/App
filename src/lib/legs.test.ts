@@ -159,6 +159,18 @@ describe('貼齊道路', () => {
     expect(await snapLeg(pts.slice(0, 8), 'walk', bad)).toBeNull()
   }, 10000)
 
+  it('同一段同時被要兩次（旅程頁、軌跡圖頁）：只送一次', async () => {
+    const pts = commuteDay('2026-11-24').slice(3, 15)
+    let calls = 0
+    const ok = (async () => {
+      calls++
+      return new Response(JSON.stringify({ trip: { legs: [{ shape: encodePolyline([home, work]) }] } }))
+    }) as unknown as typeof fetch
+    const [a, b] = await Promise.all([snapLeg(pts, 'scooter', ok), snapLeg(pts, 'scooter', ok)])
+    expect(calls).toBe(1)
+    expect(a).toEqual(b)
+  }, 10000)
+
   it('比對中間斷開（隧道裡沒定位）：後面的段在 alternates 也要用，中間沿道路接起來（2026-12-03 蘇花公路）', async () => {
     // 往東騎 6 個點，第 3、4 點之間是隧道（相距約 2.5 km）
     const pts = [0, 1, 2, 3, 4, 5].map((k) => at('2026-12-03', `11:3${k}`, { lat: 24.2, lng: 121.66 + k * 0.008 + (k >= 3 ? 0.02 : 0) }, 5))

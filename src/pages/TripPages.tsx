@@ -520,19 +520,24 @@ function TripEdit({ id, start: s0, end: e0, name: n0 }: { id: string | null; sta
  * 每天在地圖頁上畫的路線（手繪修改、手動切段、交通方式、貼齊道路都算進去）；
  * 還在算時 ready＝false，沒有背景定位移動的日子不在 routes 裡（照舊用紀錄連線）。
  */
-function useDrawnRoutes(dates: string[] | undefined): { routes: Record<string, GeoPoint[]>; ready: boolean } {
+function useDrawnRoutes(dates: string[] | undefined): { routes: Record<string, GeoPoint[]>; ready: boolean; done: number; total: number } {
   const [st, setSt] = useState<{ key: string; routes: Record<string, GeoPoint[]> } | null>(null)
+  const [done, setDone] = useState(0)
   const [tick, setTick] = useState(0)
   useEffect(() => onRouteSettingsChange(() => setTick((t) => t + 1)), [])
   const key = dates?.join(',') ?? ''
   useEffect(() => {
     if (!dates) return
     let alive = true
+    setDone(0)
     ;(async () => {
       const routes: Record<string, GeoPoint[]> = {}
       for (const d of dates) {
+        // 離開頁面就不再往下算（以前會在背景繼續排隊，跟新頁面搶貼齊服務，越等越久）
+        if (!alive) return
         const r = await drawnDayRoute(d).catch(() => null)
         if (r && r.length > 1) routes[d] = r
+        if (alive) setDone((n) => n + 1)
       }
       if (alive) setSt({ key, routes })
     })()
@@ -541,8 +546,9 @@ function useDrawnRoutes(dates: string[] | undefined): { routes: Record<string, G
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, tick])
+  const total = dates?.length ?? 0
   // 同一份結果回傳同一個物件，用它的 useMemo 才不會每次重算
-  return useMemo(() => ({ routes: st?.routes ?? {}, ready: !!st && st.key === key }), [st, key])
+  return useMemo(() => ({ routes: st?.routes ?? {}, ready: !!st && st.key === key, done, total }), [st, key, done, total])
 }
 
 function TripDetail({ id }: { id: string }) {
@@ -858,6 +864,13 @@ function PosterPage({ id }: { id: string }) {
         )}
         <div ref={liveRef} className="live" />
         {(busy || !drawn.ready || (isRecording && recording === 0)) && <span className="spinner" />}
+        {!drawn.ready && drawn.total > 0 && (
+          <span className="route-progress">
+            路線貼齊道路中 {Math.min(drawn.done + 1, drawn.total)} / {drawn.total} 天
+            <br />
+            第一次比較久，算過的會存起來
+          </span>
+        )}
       </div>
 
       <section className="card stack poster-options">

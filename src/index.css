@@ -3055,6 +3055,18 @@ button:disabled {
   z-index: 1;
 }
 
+.poster-preview .route-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 18%;
+  z-index: 1;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
 .rec-progress {
   display: flex;
   flex-direction: column;

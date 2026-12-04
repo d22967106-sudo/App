@@ -25,6 +25,8 @@ const CHUNK = 250
  * snap4：2026-12-03 改成讀斷開處之後的段（以前只存到第一段），以前存的結果要重算
  */
 const SNAP_KEY = 'snap4'
+/** 一次請求最多等幾毫秒 */
+const FETCH_TIMEOUT_MS = 25_000
 /** 失敗後多久再試 */
 const RETRY_MS = 60 * 60 * 1000
 
@@ -134,7 +136,13 @@ async function valhallaPieces(
   obeyRules = false,
 ): Promise<GeoPoint[][]> {
   if (body.costing !== 'pedestrian' && !obeyRules) body = { ...body, costing_options: { [body.costing]: IGNORE_RULES } }
-  const res = await throttled(() => fetcher(`${VALHALLA_BASE}/${endpoint}?json=${encodeURIComponent(JSON.stringify(body))}`))
+  const url = `${VALHALLA_BASE}/${endpoint}?json=${encodeURIComponent(JSON.stringify(body))}`
+  // 伺服器沒回應時不要一直等（後面排隊的請求都會卡住）
+  const res = await throttled(() => {
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const timer = ac ? setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS) : null
+    return fetcher(url, ac ? { signal: ac.signal } : undefined).finally(() => timer && clearTimeout(timer))
+  })
   if (!res.ok) throw new Error(`Valhalla ${res.status}`)
   const data = (await res.json()) as { trip?: VTrip; alternates?: { trip?: VTrip }[] }
   const first = tripLine(data.trip)
@@ -385,9 +393,20 @@ export async function snapLegCached(points: TrackPoint[], mode: TravelMode): Pro
  * 一段移動貼齊道路後的路線；不貼齊（none）、沒網路、失敗或結果不合理（比原本長太多）都回傳 null。
  * fetcher 給測試用。
  */
-export async function snapLeg(points: TrackPoint[], mode: TravelMode, fetcher: typeof fetch = fetch): Promise<GeoPoint[] | null> {
-  if (mode === 'none' || points.length < 2) return null
+/** 正在算的段：同一段同時被要好幾次（旅程頁、軌跡圖頁、地圖頁）時共用，不要重複送出去排隊 */
+const inflight = new Map<string, Promise<GeoPoint[] | null>>()
+
+export function snapLeg(points: TrackPoint[], mode: TravelMode, fetcher: typeof fetch = fetch): Promise<GeoPoint[] | null> {
+  if (mode === 'none' || points.length < 2) return Promise.resolve(null)
   const key = `${SNAP_KEY}.${mode}.${hashPoints(points)}`
+  const running = inflight.get(key)
+  if (running) return running
+  const job = snapLegNow(key, points, mode, fetcher).finally(() => inflight.delete(key))
+  inflight.set(key, job)
+  return job
+}
+
+async function snapLegNow(key: string, points: TrackPoint[], mode: Exclude<TravelMode, 'none'>, fetcher: typeof fetch): Promise<GeoPoint[] | null> {
   const hit = await getMeta<Cached>(key)
   if (hit && 'pts' in hit) return tidySnapped(hit.pts.map(([lat, lng]) => ({ lat, lng })), points)
   if (hit && 'failAt' in hit && Date.now() - hit.failAt < RETRY_MS) return null
