@@ -672,11 +672,11 @@ async function tripPhotos(trip: Trip): Promise<{ id: string; day: number; loc: G
   const dates = tripDates(trip)
   const entries = (await getEntriesInRange(trip.start, trip.end)).filter((e) => dates.includes(e.date) && e.photoIds.length).sort((a, b) => a.time - b.time)
   return entries.flatMap((e) => {
-    // 拍立得下面的字：「12/3 14:20 · 店名」（沒有店名用地區名）
+    // 相片紙下面的字：「店名　12/3 14:20」（沒有店名用地區名）
     const t = new Date(e.time)
     const when = `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
     const where = e.title.trim() || e.location?.name?.split(' · ')[0] || ''
-    const caption = where ? `${when} · ${where}` : when
+    const caption = where ? `${where}　${when}` : when
     return e.photoIds.map((id) => ({ id, day: dates.indexOf(e.date), loc: e.location ? { lat: e.location.lat, lng: e.location.lng } : null, caption }))
   })
 }

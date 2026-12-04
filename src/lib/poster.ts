@@ -335,10 +335,8 @@ interface Media {
   big: (HTMLCanvasElement | null)[]
   pins: (HTMLCanvasElement | null)[]
   locs: (GeoPoint | null)[]
-  /** 拍立得下面的字（日期時間 · 店名），沒有就空白 */
+  /** 相片紙下面的字（店名　日期時間），沒有就空白 */
   captions: string[]
-  /** 膠帶顏色＝那天路線的顏色 */
-  colors: string[]
 }
 
 const PIN = 64
@@ -371,8 +369,9 @@ function drawPhotos(p: Prepared, f: FrameState, m: Media) {
   drawPolaroid(p, f.photo, img, m)
 }
 
-// ── 照片彈出的花樣（2026-12-04 使用者覺得太普通）──
-// 拍立得白框＋膠帶（那天路線的顏色）＋下面手寫感的日期與店名，每張微微歪一點；
+// ── 照片彈出的花樣（2026-12-04 使用者覺得太普通，給了一張拍立得照片當參考）──
+// 像真的相片紙：霧面米白紙（細細的紙紋、左上亮右下暗）、四邊白邊下緣較寬、
+// 照片裁成接近正方形（4:5～5:4）、下緣左邊淡灰細字「店名　日期時間」、柔和的落地陰影；每張微微歪一點。
 // 進場輪流四種：從拍的地方轉出來（閃光）、從上面掉下來彈兩下、翻牌、從旁邊滑進來；
 // 停住時照片在框裡慢慢放大、平移（Ken Burns）；最後縮回拍的地方變成小圓圖。
 
@@ -397,6 +396,26 @@ export function photoStyle(index: number): { entry: 'spin' | 'drop' | 'flip' | '
   return { entry: entries[index % 4], tilt: (tiltDeg * Math.PI) / 180, side: index % 8 < 4 ? 1 : -1 }
 }
 
+/** 相片紙的紙紋（只做一次） */
+let paperTex: HTMLCanvasElement | null = null
+function paperTexture(): HTMLCanvasElement {
+  if (paperTex) return paperTex
+  const c = document.createElement('canvas')
+  c.width = c.height = 256
+  const x = c.getContext('2d')!
+  const d = x.createImageData(256, 256)
+  let seed = 7
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+  for (let i = 0; i < d.data.length; i += 4) {
+    const v = 128 + (rnd() - 0.5) * 60
+    d.data[i] = d.data[i + 1] = d.data[i + 2] = v
+    d.data[i + 3] = 255
+  }
+  x.putImageData(d, 0, 0)
+  paperTex = c
+  return c
+}
+
 function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: number }, img: HTMLCanvasElement, m: Media) {
   const { ctx, mx, my, mw, mh } = p
   const T = Math.max(0.1, ph.sec)
@@ -406,13 +425,25 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
   const style = photoStyle(ph.index)
   const caption = m.captions[ph.index] ?? ''
 
-  // 框的大小：照片放得下、下面留寫字的地方
-  const side = 22
-  const bottom = caption ? 96 : 40
-  const s = Math.min((mw - 150 - side * 2) / img.width, (mh - 170 - side - bottom) / img.height)
-  const fw = img.width * s
-  const fh = img.height * s
-  const W = fw + side * 2
+  // 照片裁成接近正方形（4:5～5:4），像相片紙的比例
+  const ratio = Math.min(1.25, Math.max(0.8, img.width / img.height))
+  const srcW = Math.min(img.width, img.height * ratio)
+  const srcH = srcW / ratio
+  // 紙的大小：寬度佔地圖約 8 成，太高就縮
+  let W = Math.min(mw * 0.8, 820)
+  const sideOf = (w: number) => w * 0.065
+  let fw = W - sideOf(W) * 2
+  let fh = fw / ratio
+  const bottomOf = (w: number) => w * 0.2
+  const maxH = mh - 140
+  if (fh + sideOf(W) + bottomOf(W) > maxH) {
+    const k = maxH / (fh + sideOf(W) + bottomOf(W))
+    W *= k
+    fw *= k
+    fh *= k
+  }
+  const side = sideOf(W)
+  const bottom = bottomOf(W)
   const H = fh + side + bottom
   const loc = m.locs[ph.index]
   const [ox, oy] = loc ? p.project(loc) : [mx + mw / 2, my + mh / 2]
@@ -433,10 +464,9 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
     dim = easeOut(k)
     alpha = Math.min(1, k * 3)
     if (style.entry === 'spin') {
-      const e = easeOutBack(k)
       cx = ox + (cx0 - ox) * easeOut(k)
       cy = oy + (cy0 - oy) * easeOut(k)
-      sc = 0.1 + 0.9 * e
+      sc = 0.1 + 0.9 * easeOutBack(k)
       rot = style.tilt - (1 - easeOut(k)) * Math.PI * 0.6 * style.side
       flash = k > 0.75 ? (1 - k) / 0.25 : 0
     } else if (style.entry === 'drop') {
@@ -467,24 +497,43 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
   // 停住的時候照片在框裡慢慢放大、平移
   const hold = Math.max(0, Math.min(1, (t - inT) / Math.max(0.1, T - inT - outT)))
   const zoom = 1 + 0.08 * hold
-  const pan = (style.side * 0.03 * (hold - 0.5)) * fw
+  const pan = style.side * 0.03 * (hold - 0.5) * srcW
 
   ctx.save()
-  ctx.fillStyle = `rgba(58, 38, 24, ${0.32 * dim})`
+  ctx.fillStyle = `rgba(40, 30, 22, ${0.38 * dim})`
   ctx.fillRect(mx, my, mw, mh)
   ctx.translate(cx, cy)
   ctx.rotate(rot)
   ctx.scale(sc * flipX, sc)
   ctx.globalAlpha = alpha
-  // 紙
-  ctx.shadowColor = 'rgba(40, 25, 15, 0.38)'
-  ctx.shadowBlur = 34
-  ctx.shadowOffsetY = 14
-  ctx.fillStyle = '#FFFDF8'
+  // 陰影：貼近紙的深一點、往外散開的淡一點（像放在桌上）
+  ctx.fillStyle = '#FBFAF7'
+  ctx.shadowColor = 'rgba(20, 14, 10, 0.28)'
+  ctx.shadowBlur = 60
+  ctx.shadowOffsetX = 10
+  ctx.shadowOffsetY = 26
+  ctx.fillRect(-W / 2, -H / 2, W, H)
+  ctx.shadowColor = 'rgba(20, 14, 10, 0.22)'
+  ctx.shadowBlur = 8
+  ctx.shadowOffsetX = 1
+  ctx.shadowOffsetY = 3
   ctx.fillRect(-W / 2, -H / 2, W, H)
   ctx.shadowColor = 'transparent'
-  const back = flipX < 0
-  if (!back) {
+  ctx.shadowBlur = 0
+  ctx.shadowOffsetX = 0
+  ctx.shadowOffsetY = 0
+  // 紙紋＋光線（左上亮、右下暗一點）
+  ctx.save()
+  ctx.globalAlpha = alpha * 0.04
+  ctx.fillStyle = ctx.createPattern(paperTexture(), 'repeat')!
+  ctx.fillRect(-W / 2, -H / 2, W, H)
+  ctx.restore()
+  const light = ctx.createLinearGradient(-W / 2, -H / 2, W / 2, H / 2)
+  light.addColorStop(0, 'rgba(255, 255, 255, 0.5)')
+  light.addColorStop(1, 'rgba(120, 105, 90, 0.04)')
+  ctx.fillStyle = light
+  ctx.fillRect(-W / 2, -H / 2, W, H)
+  if (flipX >= 0) {
     // 照片（裁在框裡，慢慢放大）
     const x0 = -W / 2 + side
     const y0 = -H / 2 + side
@@ -492,39 +541,36 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
     ctx.beginPath()
     ctx.rect(x0, y0, fw, fh)
     ctx.clip()
-    const zw = fw * zoom
-    const zh = fh * zoom
-    ctx.drawImage(img, x0 - (zw - fw) / 2 + pan, y0 - (zh - fh) / 2, zw, zh)
-    // 照片邊緣一點點暗角，像沖洗出來的
-    const g = ctx.createRadialGradient(x0 + fw / 2, y0 + fh / 2, Math.min(fw, fh) * 0.35, x0 + fw / 2, y0 + fh / 2, Math.max(fw, fh) * 0.75)
-    g.addColorStop(0, 'rgba(0,0,0,0)')
-    g.addColorStop(1, 'rgba(40,25,15,0.22)')
-    ctx.fillStyle = g
+    const sw = srcW / zoom
+    const sh = srcH / zoom
+    const sx = Math.max(0, Math.min(img.width - sw, (img.width - sw) / 2 + pan))
+    const sy = (img.height - sh) / 2
+    ctx.drawImage(img, sx, sy, sw, sh, x0, y0, fw, fh)
+    // 照片面有一點光澤、邊緣一條很淡的內陰影
+    const gloss = ctx.createLinearGradient(x0, y0, x0 + fw, y0 + fh)
+    gloss.addColorStop(0, 'rgba(255, 255, 255, 0.10)')
+    gloss.addColorStop(0.5, 'rgba(255, 255, 255, 0)')
+    ctx.fillStyle = gloss
     ctx.fillRect(x0, y0, fw, fh)
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)'
+    ctx.lineWidth = 2
+    ctx.strokeRect(x0 + 1, y0 + 1, fw - 2, fh - 2)
     ctx.restore()
-    // 下面的字
+    // 下面的字：靠左、淡灰、細字，字距拉開
     if (caption) {
-      ctx.fillStyle = TEXT_BODY
-      ctx.font = `500 34px ${FONT}`
-      ctx.textAlign = 'center'
+      const size = Math.round(W * 0.036)
+      ctx.fillStyle = 'rgba(95, 92, 88, 0.85)'
+      ctx.font = `300 ${size}px ${FONT}`
+      ctx.textAlign = 'left'
       ctx.textBaseline = 'middle'
+      const ls = ctx as CanvasRenderingContext2D & { letterSpacing?: string }
+      if ('letterSpacing' in ls) ls.letterSpacing = `${Math.round(size * 0.12)}px`
       let text = caption
-      while (text.length > 2 && ctx.measureText(text).width > W - 50) text = text.slice(0, -2) + '…'
-      ctx.fillText(text, 0, H / 2 - bottom / 2 + 4)
+      while (text.length > 2 && ctx.measureText(text).width > fw) text = text.slice(0, -2) + '…'
+      ctx.fillText(text, x0 + 2, y0 + fh + bottom * 0.3)
+      if ('letterSpacing' in ls) ls.letterSpacing = '0px'
     }
   }
-  // 膠帶：那天路線的顏色、半透明，斜斜貼在上緣
-  const tapeW = Math.min(220, W * 0.4)
-  ctx.save()
-  ctx.translate(0, -H / 2 + 4)
-  ctx.rotate(-0.06 * style.side)
-  ctx.globalAlpha = alpha * 0.82
-  ctx.fillStyle = m.colors[ph.index] ?? '#C8A27A'
-  ctx.fillRect(-tapeW / 2, -24, tapeW, 48)
-  ctx.globalAlpha = alpha * 0.18
-  ctx.fillStyle = '#FFFFFF'
-  for (let x = -tapeW / 2 + 10; x < tapeW / 2; x += 26) ctx.fillRect(x, -24, 9, 48)
-  ctx.restore()
   ctx.restore()
   // 閃光（從拍的地方轉出來那種）
   if (flash > 0) {
@@ -736,7 +782,7 @@ export interface VideoPhotoSrc {
   blob: Blob
   thumb: Blob | null
   loc: GeoPoint | null
-  /** 拍立得下面的字，例如「12/3 14:20 · 小吃店」 */
+  /** 相片紙下面的字，例如「小吃店　12/3 14:20」 */
   caption?: string
 }
 
@@ -787,7 +833,6 @@ export async function recordVideo(
     pins: [],
     locs: photos.map((x) => x.loc),
     captions: photos.map((x) => x.caption ?? ''),
-    colors: plan.photos.map((x) => input.days[x.day]?.color ?? '#C8A27A'),
   }
   for (let i = 0; i < photos.length; i++) {
     if (hooks.signal?.aborted) throw new DOMException('已取消', 'AbortError')
