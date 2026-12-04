@@ -668,10 +668,17 @@ function formatSec(sec: number): string {
 }
 
 /** 旅程裡的每張照片（照時間排好）：第幾天、拍的地方 */
-async function tripPhotos(trip: Trip): Promise<{ id: string; day: number; loc: GeoPoint | null }[]> {
+async function tripPhotos(trip: Trip): Promise<{ id: string; day: number; loc: GeoPoint | null; caption: string }[]> {
   const dates = tripDates(trip)
   const entries = (await getEntriesInRange(trip.start, trip.end)).filter((e) => dates.includes(e.date) && e.photoIds.length).sort((a, b) => a.time - b.time)
-  return entries.flatMap((e) => e.photoIds.map((id) => ({ id, day: dates.indexOf(e.date), loc: e.location ? { lat: e.location.lat, lng: e.location.lng } : null })))
+  return entries.flatMap((e) => {
+    // 拍立得下面的字：「12/3 14:20 · 店名」（沒有店名用地區名）
+    const t = new Date(e.time)
+    const when = `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
+    const where = e.title.trim() || e.location?.name?.split(' · ')[0] || ''
+    const caption = where ? `${when} · ${where}` : when
+    return e.photoIds.map((id) => ({ id, day: dates.indexOf(e.date), loc: e.location ? { lat: e.location.lat, lng: e.location.lng } : null, caption }))
+  })
 }
 
 function PosterPage({ id }: { id: string }) {
@@ -798,7 +805,7 @@ function PosterPage({ id }: { id: string }) {
         if (!r) continue
         const big = (await loadDisplay(r)).blob ?? r.thumb
         if (!big) continue
-        srcs.push({ blob: big, thumb: r.thumb, loc: chosen[i].loc })
+        srcs.push({ blob: big, thumb: r.thumb, loc: chosen[i].loc, caption: chosen[i].caption })
         keep.push(i)
       }
       if (keep.length < chosen.length) {

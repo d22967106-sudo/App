@@ -335,12 +335,16 @@ interface Media {
   big: (HTMLCanvasElement | null)[]
   pins: (HTMLCanvasElement | null)[]
   locs: (GeoPoint | null)[]
+  /** 拍立得下面的字（日期時間 · 店名），沒有就空白 */
+  captions: string[]
+  /** 膠帶顏色＝那天路線的顏色 */
+  colors: string[]
 }
 
 const PIN = 64
 
 function drawPhotos(p: Prepared, f: FrameState, m: Media) {
-  const { ctx, mx, my, mw, mh } = p
+  const { ctx } = p
   // 播過的照片：在拍的地方留一個小圓圖
   for (const i of f.shown) {
     const pin = m.pins[i]
@@ -361,41 +365,174 @@ function drawPhotos(p: Prepared, f: FrameState, m: Media) {
     ctx.drawImage(pin, x - PIN / 2, y - PIN / 2, PIN, PIN)
     ctx.restore()
   }
-  // 正在彈出的照片：從拍的地方放大到地圖中間，停一下，再縮回去
   if (!f.photo) return
   const img = m.big[f.photo.index]
   if (!img) return
-  const ph = f.photo.phase
-  // 放大、縮回各約 0.45 秒（短的照片最多各占 2 成），中間停住
-  const edge = Math.min(0.2, 0.45 / Math.max(0.1, f.photo.sec))
-  const k = ph < edge ? ph / edge : ph > 1 - edge ? (1 - ph) / edge : 1
-  const ease = 1 - (1 - k) * (1 - k)
-  const border = 14
-  const maxW = mw - 90
-  const maxH = mh - 90
-  const s = Math.min(maxW / img.width, maxH / img.height)
+  drawPolaroid(p, f.photo, img, m)
+}
+
+// ── 照片彈出的花樣（2026-12-04 使用者覺得太普通）──
+// 拍立得白框＋膠帶（那天路線的顏色）＋下面手寫感的日期與店名，每張微微歪一點；
+// 進場輪流四種：從拍的地方轉出來（閃光）、從上面掉下來彈兩下、翻牌、從旁邊滑進來；
+// 停住時照片在框裡慢慢放大、平移（Ken Burns）；最後縮回拍的地方變成小圓圖。
+
+const easeOut = (x: number) => 1 - Math.pow(1 - x, 3)
+const easeIn = (x: number) => x * x * x
+/** 衝過頭一點再回來 */
+const easeOutBack = (x: number) => 1 + 2.2 * Math.pow(x - 1, 3) + 1.2 * Math.pow(x - 1, 2)
+/** 掉下來彈兩下 */
+function easeOutBounce(x: number): number {
+  const n = 7.5625
+  const d = 2.75
+  if (x < 1 / d) return n * x * x
+  if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75
+  if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375
+  return n * (x -= 2.625 / d) * x + 0.984375
+}
+
+/** 第幾張照片用哪種進場、歪幾度（固定，同一張每次錄都一樣） */
+export function photoStyle(index: number): { entry: 'spin' | 'drop' | 'flip' | 'slide'; tilt: number; side: 1 | -1 } {
+  const entries = ['spin', 'drop', 'flip', 'slide'] as const
+  const tiltDeg = ((index * 37) % 11) - 5
+  return { entry: entries[index % 4], tilt: (tiltDeg * Math.PI) / 180, side: index % 8 < 4 ? 1 : -1 }
+}
+
+function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: number }, img: HTMLCanvasElement, m: Media) {
+  const { ctx, mx, my, mw, mh } = p
+  const T = Math.max(0.1, ph.sec)
+  const t = ph.phase * T
+  const inT = Math.min(0.7, T * 0.3)
+  const outT = Math.min(0.45, T * 0.2)
+  const style = photoStyle(ph.index)
+  const caption = m.captions[ph.index] ?? ''
+
+  // 框的大小：照片放得下、下面留寫字的地方
+  const side = 22
+  const bottom = caption ? 96 : 40
+  const s = Math.min((mw - 150 - side * 2) / img.width, (mh - 170 - side - bottom) / img.height)
   const fw = img.width * s
   const fh = img.height * s
-  const loc = m.locs[f.photo.index]
+  const W = fw + side * 2
+  const H = fh + side + bottom
+  const loc = m.locs[ph.index]
   const [ox, oy] = loc ? p.project(loc) : [mx + mw / 2, my + mh / 2]
-  const cx = ox + (mx + mw / 2 - ox) * ease
-  const cy = oy + (my + mh / 2 - oy) * ease
-  const sc = 0.15 + 0.85 * ease
+  const cx0 = mx + mw / 2
+  const cy0 = my + mh / 2
+
+  // 這一刻的位置、大小、角度、翻牌寬度、透明度
+  let cx = cx0
+  let cy = cy0
+  let sc = 1
+  let rot = style.tilt
+  let flipX = 1
+  let alpha = 1
+  let dim = 1
+  let flash = 0
+  if (t < inT) {
+    const k = t / inT
+    dim = easeOut(k)
+    alpha = Math.min(1, k * 3)
+    if (style.entry === 'spin') {
+      const e = easeOutBack(k)
+      cx = ox + (cx0 - ox) * easeOut(k)
+      cy = oy + (cy0 - oy) * easeOut(k)
+      sc = 0.1 + 0.9 * e
+      rot = style.tilt - (1 - easeOut(k)) * Math.PI * 0.6 * style.side
+      flash = k > 0.75 ? (1 - k) / 0.25 : 0
+    } else if (style.entry === 'drop') {
+      cy = my - H / 2 + (cy0 - (my - H / 2)) * easeOutBounce(k)
+      rot = style.tilt + (1 - k) * 0.25 * style.side
+      alpha = 1
+    } else if (style.entry === 'flip') {
+      // 背面（白紙）先轉過來，過一半換成照片面
+      const e = easeOut(k)
+      flipX = Math.cos((1 - e) * Math.PI)
+      sc = 0.6 + 0.4 * e
+      cx = ox + (cx0 - ox) * Math.min(1, k * 2)
+      cy = oy + (cy0 - oy) * Math.min(1, k * 2)
+    } else {
+      cx = cx0 + style.side * (mw / 2 + W) * (1 - easeOutBack(k))
+      rot = style.tilt + (1 - k) * 0.15 * style.side
+      alpha = 1
+    }
+  } else if (t > T - outT) {
+    const k = easeIn((t - (T - outT)) / outT)
+    dim = 1 - k
+    cx = cx0 + (ox - cx0) * k
+    cy = cy0 + (oy - cy0) * k
+    sc = 1 - 0.9 * k
+    rot = style.tilt * (1 - k)
+    alpha = 1 - k * 0.6
+  }
+  // 停住的時候照片在框裡慢慢放大、平移
+  const hold = Math.max(0, Math.min(1, (t - inT) / Math.max(0.1, T - inT - outT)))
+  const zoom = 1 + 0.08 * hold
+  const pan = (style.side * 0.03 * (hold - 0.5)) * fw
+
   ctx.save()
-  ctx.fillStyle = `rgba(58, 38, 24, ${0.28 * ease})`
+  ctx.fillStyle = `rgba(58, 38, 24, ${0.32 * dim})`
   ctx.fillRect(mx, my, mw, mh)
-  ctx.globalAlpha = Math.min(1, k * 1.5)
   ctx.translate(cx, cy)
-  ctx.scale(sc, sc)
-  ctx.shadowColor = 'rgba(58, 38, 24, 0.35)'
-  ctx.shadowBlur = 30
-  ctx.shadowOffsetY = 10
-  ctx.fillStyle = '#FFFFFF'
-  roundRect(ctx, -fw / 2 - border, -fh / 2 - border, fw + border * 2, fh + border * 2, 18)
-  ctx.fill()
+  ctx.rotate(rot)
+  ctx.scale(sc * flipX, sc)
+  ctx.globalAlpha = alpha
+  // 紙
+  ctx.shadowColor = 'rgba(40, 25, 15, 0.38)'
+  ctx.shadowBlur = 34
+  ctx.shadowOffsetY = 14
+  ctx.fillStyle = '#FFFDF8'
+  ctx.fillRect(-W / 2, -H / 2, W, H)
   ctx.shadowColor = 'transparent'
-  ctx.drawImage(img, -fw / 2, -fh / 2, fw, fh)
+  const back = flipX < 0
+  if (!back) {
+    // 照片（裁在框裡，慢慢放大）
+    const x0 = -W / 2 + side
+    const y0 = -H / 2 + side
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(x0, y0, fw, fh)
+    ctx.clip()
+    const zw = fw * zoom
+    const zh = fh * zoom
+    ctx.drawImage(img, x0 - (zw - fw) / 2 + pan, y0 - (zh - fh) / 2, zw, zh)
+    // 照片邊緣一點點暗角，像沖洗出來的
+    const g = ctx.createRadialGradient(x0 + fw / 2, y0 + fh / 2, Math.min(fw, fh) * 0.35, x0 + fw / 2, y0 + fh / 2, Math.max(fw, fh) * 0.75)
+    g.addColorStop(0, 'rgba(0,0,0,0)')
+    g.addColorStop(1, 'rgba(40,25,15,0.22)')
+    ctx.fillStyle = g
+    ctx.fillRect(x0, y0, fw, fh)
+    ctx.restore()
+    // 下面的字
+    if (caption) {
+      ctx.fillStyle = TEXT_BODY
+      ctx.font = `500 34px ${FONT}`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      let text = caption
+      while (text.length > 2 && ctx.measureText(text).width > W - 50) text = text.slice(0, -2) + '…'
+      ctx.fillText(text, 0, H / 2 - bottom / 2 + 4)
+    }
+  }
+  // 膠帶：那天路線的顏色、半透明，斜斜貼在上緣
+  const tapeW = Math.min(220, W * 0.4)
+  ctx.save()
+  ctx.translate(0, -H / 2 + 4)
+  ctx.rotate(-0.06 * style.side)
+  ctx.globalAlpha = alpha * 0.82
+  ctx.fillStyle = m.colors[ph.index] ?? '#C8A27A'
+  ctx.fillRect(-tapeW / 2, -24, tapeW, 48)
+  ctx.globalAlpha = alpha * 0.18
+  ctx.fillStyle = '#FFFFFF'
+  for (let x = -tapeW / 2 + 10; x < tapeW / 2; x += 26) ctx.fillRect(x, -24, 9, 48)
   ctx.restore()
+  ctx.restore()
+  // 閃光（從拍的地方轉出來那種）
+  if (flash > 0) {
+    ctx.save()
+    ctx.fillStyle = `rgba(255, 252, 240, ${0.45 * flash})`
+    ctx.fillRect(mx, my, mw, mh)
+    ctx.restore()
+  }
 }
 
 /** 顏色太淺時字用深色 */
@@ -599,6 +736,8 @@ export interface VideoPhotoSrc {
   blob: Blob
   thumb: Blob | null
   loc: GeoPoint | null
+  /** 拍立得下面的字，例如「12/3 14:20 · 小吃店」 */
+  caption?: string
 }
 
 /** 照片解碼後縮到這個長邊（影片只有 1080 寬，不用留 2048） */
@@ -643,7 +782,13 @@ export async function recordVideo(
   const duration = plan.duration
   const p = await prepareWithFallback(input)
   // 地圖上的小圓圖先全部做好（很小，不佔記憶體）
-  const media: Media = { big: photos.map(() => null), pins: [], locs: photos.map((x) => x.loc) }
+  const media: Media = {
+    big: photos.map(() => null),
+    pins: [],
+    locs: photos.map((x) => x.loc),
+    captions: photos.map((x) => x.caption ?? ''),
+    colors: plan.photos.map((x) => input.days[x.day]?.color ?? '#C8A27A'),
+  }
   for (let i = 0; i < photos.length; i++) {
     if (hooks.signal?.aborted) throw new DOMException('已取消', 'AbortError')
     media.pins.push(photos[i].loc ? await decode(photos[i].thumb ?? photos[i].blob, PIN * 2, true) : null)
