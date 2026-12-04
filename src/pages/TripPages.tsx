@@ -26,6 +26,7 @@ import { isDateKey, shiftDate, toDateKey } from '../lib/ledger'
 import { canRecordVideo, recordVideo, renderPoster, type PosterBasemap, type PosterInput, type PosterRatio, type VideoPhotoSrc, type VideoResult } from '../lib/poster'
 import { drawnDayRoute } from '../lib/dayRoute'
 import { onRouteSettingsChange } from '../lib/snap'
+import { builtinMusic, type MusicChoice } from '../lib/music'
 import { AUTO_PHOTO_SEC, estimateVideoBytes, photoFractions, PHOTO_SEC_CHOICES, placeGroups, planVideo, videoBitrate } from '../lib/posterTimeline'
 import { formatBytes } from '../lib/usage'
 import {
@@ -693,6 +694,10 @@ function PosterPage({ id }: { id: string }) {
   const [videoRatio, setVideoRatio] = useState<PosterRatio>('9:16')
   const [length, setLength] = useState<number | 'auto'>('auto')
   const [photoSec, setPhotoSec] = useState<number>(AUTO_PHOTO_SEC)
+  const [withPhotos, setWithPhotos] = useState(true)
+  const [music, setMusic] = useState<MusicChoice>('none')
+  const [musicFile, setMusicFile] = useState<File | null>(null)
+  const musicInput = useRef<HTMLInputElement>(null)
   const [basemap, setBasemap] = useState<PosterBasemap>('tea')
   const [showMoney, setShowMoney] = useState(true)
   const [showNames, setShowNames] = useState(true)
@@ -766,11 +771,23 @@ function PosterPage({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input])
 
-  useEffect(() => setVideo(null), [length, photoSec])
+  useEffect(() => setVideo(null), [length, photoSec, withPhotos, music, musicFile])
 
   const record = async () => {
     if (!input || !data) return
-    const all = await tripPhotos(data.trip)
+    // 配樂的聲音要在點按鈕的這一刻就準備（iPhone 規定要使用者點過才能出聲），所以放在最前面、還沒 await 之前
+    const actx = music !== 'none' && typeof AudioContext !== 'undefined' ? new AudioContext() : null
+    void actx?.resume()
+    try {
+      await recordWith(actx)
+    } finally {
+      void actx?.close()
+    }
+  }
+
+  const recordWith = async (actx: AudioContext | null) => {
+    if (!input || !data) return
+    const all = withPhotos ? await tripPhotos(data.trip) : []
     // 路線畫到照片拍的地方才停下來放照片
     const at = photoFractions(input.days.map((d) => d.route), all)
     // 同一個地方拍的一組：一張接一張翻
@@ -782,7 +799,9 @@ function PosterPage({ id }: { id: string }) {
     let need = 0
     for (const r of recs) if (r && !r.display && r.uploaded && !(await cacheGet(r.id).catch(() => undefined))) need++
     const lines = [
-      all.length === 0
+      !withPhotos
+        ? '只畫路線，不放照片。'
+        : all.length === 0
         ? '這趟沒有照片，影片只畫路線。'
         : chosen.length === all.length
           ? `這趟有 ${all.length} 張照片，全部放進影片。`
@@ -790,6 +809,7 @@ function PosterPage({ id }: { id: string }) {
       `影片長度約 ${formatSec(plan.duration)}（錄的時候要停在這個畫面這麼久，螢幕不要關）。`,
       `預估影片大小約 ${formatBytes(estimateVideoBytes(plan, videoBitrate(plan.duration)))}（估計值，實際可能差一倍）。`,
       ...(need ? [`其中 ${need} 張照片的大圖要從雲端下載，約 ${formatBytes(need * DISPLAY_BYTES)} 流量。`] : []),
+      ...(music === 'builtin' ? ['配樂：內建輕音樂。'] : music === 'file' && musicFile ? [`配樂：${musicFile.name}（比影片短會重複播）。`] : []),
       '要開始錄製嗎？',
     ]
     if (!confirm(lines.join('\n\n'))) return
@@ -819,9 +839,21 @@ function PosterPage({ id }: { id: string }) {
         toast(`${chosen.length - keep.length} 張照片拿不到，影片裡先不放`, 3500)
         plan = planVideo(input.days.length, keep.map((i) => chosen[i].day), length, { photoSec, at: keep.map((i) => at[plan.photos[i].src]), group: keep.map((i) => group[plan.photos[i].src]) })
       }
+      // 配樂：內建的照影片長度合成；自己的檔案解碼
+      let musicSrc: { ctx: AudioContext; buffer: AudioBuffer } | undefined
+      if (actx) {
+        setPreparing('準備配樂')
+        try {
+          const buffer = music === 'builtin' ? await builtinMusic(plan.duration, actx.sampleRate) : await actx.decodeAudioData(await musicFile!.arrayBuffer())
+          musicSrc = { ctx: actx, buffer }
+        } catch {
+          toast('音樂檔讀不出來，這次先不配樂（試試 mp3 或 m4a）', 4000)
+        }
+      }
       setRecDuration(plan.duration)
       setRecording(0)
       const r = await recordVideo(input, plan, srcs, {
+        music: musicSrc,
         signal: ac.signal,
         onPreparing: (done, total) => setPreparing(`整理照片 ${done} / ${total}`),
         onCanvas: (c) => {
@@ -914,7 +946,13 @@ function PosterPage({ id }: { id: string }) {
             </div>
           </div>
         )}
-        {mode === 'video' && length === 'auto' && (
+        {mode === 'video' && (
+          <label className="kv">
+            <span>放照片</span>
+            <input type="checkbox" checked={withPhotos} disabled={isRecording} onChange={(e) => setWithPhotos(e.target.checked)} />
+          </label>
+        )}
+        {mode === 'video' && withPhotos && length === 'auto' && (
           <div className="kv">
             <span>照片停留</span>
             <div className="segmented small three" role="group" aria-label="每張照片停留">
@@ -925,6 +963,45 @@ function PosterPage({ id }: { id: string }) {
               ))}
             </div>
           </div>
+        )}
+        {mode === 'video' && (
+          <div className="kv">
+            <span>配樂</span>
+            <div className="segmented small three" role="group" aria-label="配樂">
+              <button aria-pressed={music === 'none'} disabled={isRecording} onClick={() => setMusic('none')}>
+                無
+              </button>
+              <button aria-pressed={music === 'builtin'} disabled={isRecording} onClick={() => setMusic('builtin')}>
+                內建輕音樂
+              </button>
+              <button aria-pressed={music === 'file'} disabled={isRecording} onClick={() => musicInput.current?.click()}>
+                {music === 'file' && musicFile ? '換音樂檔' : '選音樂檔'}
+              </button>
+            </div>
+            <input
+              ref={musicInput}
+              type="file"
+              accept="audio/*"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                e.target.value = ''
+                if (!f) return
+                setMusicFile(f)
+                setMusic('file')
+              }}
+            />
+          </div>
+        )}
+        {mode === 'video' && music === 'file' && musicFile && (
+          <p className="hint" style={{ margin: 0 }}>
+            🎵 {musicFile.name}（比影片短會重複播）
+          </p>
+        )}
+        {mode === 'video' && music !== 'none' && (
+          <p className="hint" style={{ margin: 0 }}>
+            音樂只錄進影片，錄的時候手機不會出聲。自己的音樂從「檔案」App 選 mp3、m4a；Apple Music 的歌有版權保護，選不到。
+          </p>
         )}
         <div className="kv">
           <span>底圖</span>
@@ -997,7 +1074,7 @@ function PosterPage({ id }: { id: string }) {
         <>
           <button className="btn-primary" disabled={busy || !input} onClick={record}>
             <Icon name="camera" size={20} />
-            {length === 'auto' ? '錄製影片（依照片張數決定長度）' : `錄製影片（約 ${length} 秒）`}
+            {length === 'auto' ? (withPhotos ? '錄製影片（依照片張數決定長度）' : '錄製影片（依天數決定長度）') : `錄製影片（約 ${length} 秒）`}
           </button>
           <p className="hint" style={{ textAlign: 'center' }}>
             錄的時候要停在這個畫面，螢幕不要關

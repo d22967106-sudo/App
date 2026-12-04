@@ -947,9 +947,12 @@ export interface VideoResult {
   used: PosterBasemap
 }
 
-function pickMime(): string | null {
+function pickMime(audio = false): string | null {
   if (typeof MediaRecorder === 'undefined') return null
-  for (const m of ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm']) {
+  const list = audio
+    ? ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
+    : ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm']
+  for (const m of list) {
     if (MediaRecorder.isTypeSupported?.(m)) return m
   }
   return null
@@ -1004,9 +1007,17 @@ export async function recordVideo(
   input: PosterInput,
   plan: VideoPlan,
   photos: VideoPhotoSrc[],
-  hooks: { onCanvas: (c: HTMLCanvasElement) => void; onProgress: (sec: number) => void; onPreparing?: (done: number, total: number) => void; signal?: AbortSignal },
+  hooks: {
+    onCanvas: (c: HTMLCanvasElement) => void
+    onProgress: (sec: number) => void
+    onPreparing?: (done: number, total: number) => void
+    signal?: AbortSignal
+    /** 配樂：ctx 要在使用者點按鈕時就建立（iPhone 才會出聲），buffer 是解碼好的音樂 */
+    music?: { ctx: AudioContext; buffer: AudioBuffer }
+  },
 ): Promise<VideoResult> {
-  const mime = pickMime()
+  const music = hooks.music
+  const mime = pickMime(!!music)
   if (!mime || typeof HTMLCanvasElement.prototype.captureStream !== 'function') throw new Error('這支手機的瀏覽器不支援錄影')
   const duration = plan.duration
   const p = await prepareWithFallback(input)
@@ -1050,11 +1061,31 @@ export async function recordVideo(
     /* 不支援 */
   }
   const stream = p.canvas.captureStream(30)
-  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: videoBitrate(duration) })
+  // 配樂：音樂接到一條音軌，跟畫面一起錄（手機本身不出聲）；比影片短就重複播，頭尾淡入淡出
+  let song: AudioBufferSourceNode | null = null
+  if (music) {
+    const { ctx, buffer } = music
+    if (ctx.state !== 'running') await ctx.resume().catch(() => {})
+    const dest = ctx.createMediaStreamDestination()
+    const g = ctx.createGain()
+    song = ctx.createBufferSource()
+    song.buffer = buffer
+    song.loop = buffer.duration < duration
+    song.connect(g).connect(dest)
+    const now = ctx.currentTime
+    const fade = Math.min(2.5, duration / 4)
+    g.gain.setValueAtTime(0, now)
+    g.gain.linearRampToValueAtTime(1, now + 0.4)
+    g.gain.setValueAtTime(1, now + duration - fade)
+    g.gain.linearRampToValueAtTime(0, now + duration)
+    dest.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr))
+  }
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: videoBitrate(duration), ...(music ? { audioBitsPerSecond: 128_000 } : {}) })
   const chunks: Blob[] = []
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data)
   const stopped = new Promise<void>((resolve) => (recorder.onstop = () => resolve()))
   recorder.start(1000)
+  song?.start()
   await new Promise<void>((resolve, reject) => {
     const t0 = performance.now()
     let last = -1
@@ -1080,6 +1111,11 @@ export async function recordVideo(
     requestAnimationFrame(tick)
   }).finally(() => {
     if (recorder.state !== 'inactive') recorder.stop()
+    try {
+      song?.stop()
+    } catch {
+      /* 已經停了 */
+    }
     stream.getTracks().forEach((tr) => tr.stop())
     wake?.release().catch(() => {})
   })
