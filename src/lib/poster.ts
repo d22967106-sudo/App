@@ -371,14 +371,13 @@ function drawPhotos(p: Prepared, f: FrameState, m: Media) {
   drawPolaroid(p, f.photo, img, m)
 }
 
-// ── 照片：翻頁（2026-12-04 使用者：「在地圖按路徑移動，到有照片的地點圖片會像被翻頁一樣」）──
-// 路線畫到拍照的地方 → 一頁相簿紙從那個點飛到畫面中間（封面寫地點、日期）→ 從右下角翻起來，露出相片紙；
+// ── 照片：掛曆翻頁（2026-12-04 使用者：「在地圖按路徑移動，到有照片的地點圖片會像被翻頁一樣」「像掛曆一樣被吹走」）──
+// 路線畫到拍照的地方 → 一本小掛曆（上緣有釘環）從那個點飛到畫面中間（封面寫地點、日期）→ 封面從下緣掀起來被風吹走，露出相片紙；
 // 同一個地方拍的好幾張：一張接一張翻過去，不收回；這個地方的最後一張停完縮回拍的地方變小圓圖。
 // 相片紙照使用者給的參考圖：霧面米白紙、白邊下緣較寬、左下淡灰細字、柔和陰影，每頁微微歪一點。
 
 const easeOut = (x: number) => 1 - Math.pow(1 - x, 3)
 const easeIn = (x: number) => x * x * x
-const easeInOut = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)
 
 /** 第幾張照片歪幾度（固定，同一張每次錄都一樣） */
 export function photoStyle(index: number): { tilt: number; side: 1 | -1 } {
@@ -498,86 +497,109 @@ function drawCoverPage(ctx: CanvasRenderingContext2D, g: ReturnType<typeof pageG
   }
 }
 
+/** 翻起來那頁先畫到這張畫布上，再一條一條畫出透視（只留一張重複用） */
+let liftCanvas: HTMLCanvasElement | null = null
+
 /**
- * 翻頁：上面那頁從右下角翻起來（摺線是「角落 → 被拉到的位置」的中垂線），
- * 翻起來的部分鏡射到另一邊畫成紙背，底下露出下一頁。p 0→1。以 (0,0) 為頁面中心。
+ * 掛曆被吹走（2026-12-04 使用者：「像掛曆一樣被吹走」）：頁面上緣釘在環上，
+ * 下緣先往前掀起來（繞上緣轉，橫切成一條一條畫出透視，超過 90 度看到紙背），
+ * 掀到一半被風吹離、往上往旁邊飛出畫面，邊飛邊轉、邊抖。p 0→1。以 (0,0) 為頁面中心。
  */
-function pageTurn(ctx: CanvasRenderingContext2D, W: number, H: number, p: number, drawTop: () => void, drawUnder: () => void) {
-  drawUnder()
+function calendarBlow(ctx: CanvasRenderingContext2D, W: number, H: number, p: number, side: 1 | -1, drawTop: (c: CanvasRenderingContext2D) => void) {
   if (p >= 1) return
-  const cx = W / 2
-  const cy = H / 2
-  // 角落被拉往左上，拉超過頁面就完全翻過去
-  const px = cx + (-W * 1.65 - cx) * p
-  const py = cy + (-H * 0.75 - cy) * p
-  const dx = px - cx
-  const dy = py - cy
-  const len = Math.hypot(dx, dy)
-  if (len < 0.5) {
-    drawTop()
-    return
+  const cw = Math.ceil(W)
+  const ch = Math.ceil(H)
+  if (!liftCanvas) liftCanvas = document.createElement('canvas')
+  if (liftCanvas.width !== cw || liftCanvas.height !== ch) {
+    liftCanvas.width = cw
+    liftCanvas.height = ch
   }
-  const nx = dx / len
-  const ny = dy / len
-  const mx = (cx + px) / 2
-  const my = (cy + py) / 2
-  const big = (W + H) * 4
-  // 半平面（摺線另一邊、離角落遠的那邊）：上面那頁還留著的部分
-  const halfPlane = (sign: 1 | -1) => {
+  const lc = liftCanvas.getContext('2d')!
+  lc.setTransform(1, 0, 0, 1, cw / 2, ch / 2)
+  lc.clearRect(-cw / 2, -ch / 2, cw, ch)
+  drawTop(lc)
+
+  // 掀起的角度：前 6 成從 0 慢慢掀到約 115 度（先被風撐起、晃一下），之後被吹走時繼續轉
+  const lift = Math.min(1, p / 0.6)
+  const blow = Math.max(0, (p - 0.5) / 0.5)
+  const swell = lift < 0.5 ? (1 - Math.cos(lift * Math.PI * 2)) / 2 : 1
+  const theta = (lift < 0.5 ? swell * 0.35 : 0.35 + (lift - 0.5) * 2 * 0.65) * (Math.PI * 0.64) + Math.sin(lift * Math.PI * 3) * 0.06 * (1 - blow) + blow * Math.PI * 0.45
+  // 被風吹：往上、往旁邊飛，邊轉邊抖
+  const bx = side * W * 1.3 * blow * blow
+  const by = -H * 1.5 * easeIn(blow)
+  const rot = side * 0.9 * blow * blow + Math.sin(p * Math.PI * 5) * 0.04 * lift
+  const alpha = blow > 0.75 ? 1 - (blow - 0.75) / 0.25 : 1
+
+  // 掀起來的頁在底下那頁投的陰影（下緣離開越遠越淡、越大）
+  ctx.save()
+  const sh = Math.sin(Math.min(Math.PI / 2, theta)) * (1 - blow)
+  const grad = ctx.createLinearGradient(0, -H / 2, 0, H / 2)
+  grad.addColorStop(0, `rgba(30, 20, 12, ${0.28 * sh})`)
+  grad.addColorStop(1, `rgba(30, 20, 12, ${0.05 * sh})`)
+  ctx.fillStyle = grad
+  ctx.fillRect(-W / 2, -H / 2, W, H)
+  ctx.restore()
+
+  ctx.save()
+  ctx.globalAlpha *= alpha
+  ctx.translate(bx, -H / 2 + by)
+  ctx.rotate(rot)
+  const F = H * 2.2
+  const N = 40
+  const cos = Math.cos(theta)
+  const sin = Math.sin(theta)
+  for (let k = 0; k < N; k++) {
+    const v0 = k / N
+    const v1 = (k + 1) / N
+    const z0 = v0 * H * sin
+    const z1 = v1 * H * sin
+    const k0 = F / (F - z0 * 0.6)
+    const k1 = F / (F - z1 * 0.6)
+    const y0 = v0 * H * cos * k0
+    const y1 = v1 * H * cos * k1
+    const km = (k0 + k1) / 2
+    const w = W * km
+    const top = Math.min(y0, y1)
+    const h = Math.abs(y1 - y0) + 0.8
+    if (cos >= 0) {
+      ctx.drawImage(liftCanvas, 0, v0 * ch, cw, ch / N + 0.5, -w / 2, top, w, h)
+      // 掀起來越多越暗
+      ctx.fillStyle = `rgba(40, 28, 18, ${0.25 * sin})`
+      ctx.fillRect(-w / 2, top, w, h)
+    } else {
+      // 紙背（掀過頭）：米白、離釘環越遠越亮
+      const l = 225 + Math.round(20 * v0)
+      ctx.fillStyle = `rgb(${l}, ${l - 6}, ${l - 16})`
+      ctx.fillRect(-w / 2, top, w, h)
+    }
+  }
+  ctx.restore()
+}
+
+/** 掛曆上緣的裝訂條＋金屬環 */
+function drawBinding(ctx: CanvasRenderingContext2D, W: number, H: number) {
+  const y = -H / 2
+  ctx.save()
+  ctx.fillStyle = '#5A4334'
+  ctx.fillRect(-W / 2, y - 10, W, 22)
+  const n = Math.max(6, Math.round(W / 70))
+  for (let k = 0; k < n; k++) {
+    const x = -W / 2 + ((k + 0.5) * W) / n
+    ctx.fillStyle = '#2E241D'
     ctx.beginPath()
-    const ax = mx - ny * big
-    const ay = my + nx * big
-    const bx = mx + ny * big
-    const by = my - nx * big
-    ctx.moveTo(ax, ay)
-    ctx.lineTo(bx, by)
-    ctx.lineTo(bx + sign * nx * big, by + sign * ny * big)
-    ctx.lineTo(ax + sign * nx * big, ay + sign * ny * big)
-    ctx.closePath()
+    ctx.arc(x, y + 1, 5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.strokeStyle = '#C9C2B8'
+    ctx.lineWidth = 5
+    ctx.beginPath()
+    ctx.arc(x, y - 6, 11, Math.PI * 0.95, Math.PI * 2.05)
+    ctx.stroke()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.arc(x - 1, y - 7, 10, Math.PI * 1.15, Math.PI * 1.55)
+    ctx.stroke()
   }
-  // 1. 上面那頁還沒翻起來的部分
-  ctx.save()
-  halfPlane(1)
-  ctx.clip()
-  drawTop()
-  ctx.restore()
-  // 2. 翻起來那塊投在底下那頁的陰影（摺線附近）
-  ctx.save()
-  ctx.beginPath()
-  ctx.rect(-W / 2, -H / 2, W, H)
-  ctx.clip()
-  halfPlane(-1)
-  ctx.clip()
-  const sh = ctx.createLinearGradient(mx, my, mx - nx * 90, my - ny * 90)
-  sh.addColorStop(0, `rgba(30, 20, 12, ${0.35 * (1 - p)})`)
-  sh.addColorStop(1, 'rgba(30, 20, 12, 0)')
-  ctx.fillStyle = sh
-  ctx.fillRect(-big, -big, big * 2, big * 2)
-  ctx.restore()
-  // 3. 紙背：上面那頁鏡射過摺線，只留落在摺線這邊、而且原本在頁面裡的部分
-  const k = mx * nx + my * ny
-  ctx.save()
-  halfPlane(1)
-  ctx.clip()
-  ctx.transform(1 - 2 * nx * nx, -2 * nx * ny, -2 * nx * ny, 1 - 2 * ny * ny, 2 * k * nx, 2 * k * ny)
-  // 鏡射後的座標系裡：翻起來那塊＝頁面 ∩ 角落那邊
-  ctx.beginPath()
-  ctx.rect(-W / 2, -H / 2, W, H)
-  ctx.clip()
-  halfPlane(-1)
-  ctx.clip()
-  ctx.shadowColor = 'rgba(30, 20, 12, 0.35)'
-  ctx.shadowBlur = 24
-  ctx.fillStyle = '#EFEAE0'
-  ctx.fillRect(-W / 2, -H / 2, W, H)
-  ctx.shadowColor = 'transparent'
-  // 紙背的光：摺線附近暗、往外亮
-  const bg = ctx.createLinearGradient(mx, my, mx - nx * Math.min(W, H) * 0.6, my - ny * Math.min(W, H) * 0.6)
-  bg.addColorStop(0, 'rgba(120, 100, 80, 0.30)')
-  bg.addColorStop(0.35, 'rgba(255, 255, 255, 0.25)')
-  bg.addColorStop(1, 'rgba(160, 140, 120, 0.12)')
-  ctx.fillStyle = bg
-  ctx.fillRect(-W / 2, -H / 2, W, H)
   ctx.restore()
 }
 
@@ -589,7 +611,7 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
   const first = !m.same[i]
   const last = !m.same[i + 1]
   const flyT = first ? Math.min(0.45, T * 0.18) : 0
-  const turnT = Math.min(0.95, T * 0.35)
+  const turnT = Math.min(1.6, T * 0.5)
   const outT = last ? Math.min(0.45, T * 0.18) : 0
   // 同一個地方的第一張決定歪的角度，翻頁時整疊不動
   let g0 = i
@@ -616,7 +638,7 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
     dim = k
     turn = 0
   } else if (t < flyT + turnT) {
-    turn = easeInOut((t - flyT) / turnT)
+    turn = (t - flyT) / turnT
   }
   if (last && t > T - outT) {
     const k = easeIn((t - (T - outT)) / outT)
@@ -655,15 +677,17 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
   ctx.shadowBlur = 0
   ctx.shadowOffsetX = 0
   ctx.shadowOffsetY = 0
-  const under = () => drawPhotoPage(ctx, g, img, caption, zoom, pan)
-  const top = () => {
-    if (prevImg) drawPhotoPage(ctx, pageGeom(p, prevImg), prevImg, m.captions[i - 1] ?? '', 1.06, photoStyle(i - 1).side * 0.015)
-    else drawCoverPage(ctx, g, caption)
+  // 掛曆：每一頁都跟這張一樣大（上緣對齊釘環），上一張照片頁也用這個大小畫
+  const top = (c: CanvasRenderingContext2D) => {
+    if (prevImg) drawPhotoPage(c, { ...g, ratio: pageGeom(p, prevImg).ratio }, prevImg, m.captions[i - 1] ?? '', 1.06, photoStyle(i - 1).side * 0.015)
+    else drawCoverPage(c, g, caption)
   }
-  // 上面那頁用自己的大小翻（前一張照片比例不同時）
-  const tg = prevImg ? pageGeom(p, prevImg) : g
-  if (turn <= 0) top()
-  else pageTurn(ctx, Math.max(tg.W, g.W), Math.max(tg.H, g.H), turn, top, under)
+  if (turn <= 0) top(ctx)
+  else {
+    drawPhotoPage(ctx, g, img, caption, zoom, pan)
+    calendarBlow(ctx, g.W, g.H, turn, photoStyle(i).side, top)
+  }
+  drawBinding(ctx, g.W, g.H)
   ctx.restore()
 }
 
