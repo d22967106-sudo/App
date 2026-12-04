@@ -3,7 +3,7 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&ur
 import { MAP_STYLES, type VectorStyle } from './mapStyles'
 import type { GeoPoint } from './types'
 import type { StyleSpec } from './vectorStyle'
-import { videoBitrate, videoFrameAt, type FrameState, type VideoPlan } from './posterTimeline'
+import { samePlace, videoBitrate, videoFrameAt, type FrameState, type VideoPlan } from './posterTimeline'
 
 export { videoFrameAt }
 
@@ -337,6 +337,8 @@ interface Media {
   locs: (GeoPoint | null)[]
   /** 相片紙下面的字（店名　日期時間），沒有就空白 */
   captions: string[]
+  /** 跟前一張是同一個地方拍的（翻頁接著翻，不收回地圖） */
+  same: boolean[]
 }
 
 const PIN = 64
@@ -369,31 +371,19 @@ function drawPhotos(p: Prepared, f: FrameState, m: Media) {
   drawPolaroid(p, f.photo, img, m)
 }
 
-// ── 照片彈出的花樣（2026-12-04 使用者覺得太普通，給了一張拍立得照片當參考）──
-// 像真的相片紙：霧面米白紙（細細的紙紋、左上亮右下暗）、四邊白邊下緣較寬、
-// 照片裁成接近正方形（4:5～5:4）、下緣左邊淡灰細字「店名　日期時間」、柔和的落地陰影；每張微微歪一點。
-// 進場輪流四種：從拍的地方轉出來（閃光）、從上面掉下來彈兩下、翻牌、從旁邊滑進來；
-// 停住時照片在框裡慢慢放大、平移（Ken Burns）；最後縮回拍的地方變成小圓圖。
+// ── 照片：翻頁（2026-12-04 使用者：「在地圖按路徑移動，到有照片的地點圖片會像被翻頁一樣」）──
+// 路線畫到拍照的地方 → 一頁相簿紙從那個點飛到畫面中間（封面寫地點、日期）→ 從右下角翻起來，露出相片紙；
+// 同一個地方拍的好幾張：一張接一張翻過去，不收回；這個地方的最後一張停完縮回拍的地方變小圓圖。
+// 相片紙照使用者給的參考圖：霧面米白紙、白邊下緣較寬、左下淡灰細字、柔和陰影，每頁微微歪一點。
 
 const easeOut = (x: number) => 1 - Math.pow(1 - x, 3)
 const easeIn = (x: number) => x * x * x
-/** 衝過頭一點再回來 */
-const easeOutBack = (x: number) => 1 + 2.2 * Math.pow(x - 1, 3) + 1.2 * Math.pow(x - 1, 2)
-/** 掉下來彈兩下 */
-function easeOutBounce(x: number): number {
-  const n = 7.5625
-  const d = 2.75
-  if (x < 1 / d) return n * x * x
-  if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75
-  if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375
-  return n * (x -= 2.625 / d) * x + 0.984375
-}
+const easeInOut = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)
 
-/** 第幾張照片用哪種進場、歪幾度（固定，同一張每次錄都一樣） */
-export function photoStyle(index: number): { entry: 'spin' | 'drop' | 'flip' | 'slide'; tilt: number; side: 1 | -1 } {
-  const entries = ['spin', 'drop', 'flip', 'slide'] as const
-  const tiltDeg = ((index * 37) % 11) - 5
-  return { entry: entries[index % 4], tilt: (tiltDeg * Math.PI) / 180, side: index % 8 < 4 ? 1 : -1 }
+/** 第幾張照片歪幾度（固定，同一張每次錄都一樣） */
+export function photoStyle(index: number): { tilt: number; side: 1 | -1 } {
+  const tiltDeg = ((index * 37) % 7) - 3
+  return { tilt: (tiltDeg * Math.PI) / 180, side: index % 2 ? 1 : -1 }
 }
 
 /** 相片紙的紙紋（只做一次） */
@@ -416,169 +406,265 @@ function paperTexture(): HTMLCanvasElement {
   return c
 }
 
-function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: number }, img: HTMLCanvasElement, m: Media) {
-  const { ctx, mx, my, mw, mh } = p
-  const T = Math.max(0.1, ph.sec)
-  const t = ph.phase * T
-  const inT = Math.min(0.7, T * 0.3)
-  const outT = Math.min(0.45, T * 0.2)
-  const style = photoStyle(ph.index)
-  const caption = m.captions[ph.index] ?? ''
-
-  // 照片裁成接近正方形（4:5～5:4），像相片紙的比例
-  const ratio = Math.min(1.25, Math.max(0.8, img.width / img.height))
-  const srcW = Math.min(img.width, img.height * ratio)
-  const srcH = srcW / ratio
-  // 紙的大小：寬度佔地圖約 8 成，太高就縮
+/** 一頁的大小：寬度佔地圖約 8 成，太高就縮；照片裁成 4:5～5:4 */
+function pageGeom(p: Prepared, img: HTMLCanvasElement | null) {
+  const { mw, mh } = p
+  const ratio = img ? Math.min(1.25, Math.max(0.8, img.width / img.height)) : 1
   let W = Math.min(mw * 0.8, 820)
-  const sideOf = (w: number) => w * 0.065
-  let fw = W - sideOf(W) * 2
+  const side = () => W * 0.065
+  const bottom = () => W * 0.2
+  let fw = W - side() * 2
   let fh = fw / ratio
-  const bottomOf = (w: number) => w * 0.2
   const maxH = mh - 140
-  if (fh + sideOf(W) + bottomOf(W) > maxH) {
-    const k = maxH / (fh + sideOf(W) + bottomOf(W))
+  if (fh + side() + bottom() > maxH) {
+    const k = maxH / (fh + side() + bottom())
     W *= k
     fw *= k
     fh *= k
   }
-  const side = sideOf(W)
-  const bottom = bottomOf(W)
-  const H = fh + side + bottom
-  const loc = m.locs[ph.index]
-  const [ox, oy] = loc ? p.project(loc) : [mx + mw / 2, my + mh / 2]
-  const cx0 = mx + mw / 2
-  const cy0 = my + mh / 2
+  return { W, H: fh + side() + bottom(), fw, fh, side: side(), bottom: bottom(), ratio }
+}
 
-  // 這一刻的位置、大小、角度、翻牌寬度、透明度
-  let cx = cx0
-  let cy = cy0
-  let sc = 1
-  let rot = style.tilt
-  let flipX = 1
-  let alpha = 1
-  let dim = 1
-  let flash = 0
-  if (t < inT) {
-    const k = t / inT
-    dim = easeOut(k)
-    alpha = Math.min(1, k * 3)
-    if (style.entry === 'spin') {
-      cx = ox + (cx0 - ox) * easeOut(k)
-      cy = oy + (cy0 - oy) * easeOut(k)
-      sc = 0.1 + 0.9 * easeOutBack(k)
-      rot = style.tilt - (1 - easeOut(k)) * Math.PI * 0.6 * style.side
-      flash = k > 0.75 ? (1 - k) / 0.25 : 0
-    } else if (style.entry === 'drop') {
-      cy = my - H / 2 + (cy0 - (my - H / 2)) * easeOutBounce(k)
-      rot = style.tilt + (1 - k) * 0.25 * style.side
-      alpha = 1
-    } else if (style.entry === 'flip') {
-      // 背面（白紙）先轉過來，過一半換成照片面
-      const e = easeOut(k)
-      flipX = Math.cos((1 - e) * Math.PI)
-      sc = 0.6 + 0.4 * e
-      cx = ox + (cx0 - ox) * Math.min(1, k * 2)
-      cy = oy + (cy0 - oy) * Math.min(1, k * 2)
-    } else {
-      cx = cx0 + style.side * (mw / 2 + W) * (1 - easeOutBack(k))
-      rot = style.tilt + (1 - k) * 0.15 * style.side
-      alpha = 1
-    }
-  } else if (t > T - outT) {
-    const k = easeIn((t - (T - outT)) / outT)
-    dim = 1 - k
-    cx = cx0 + (ox - cx0) * k
-    cy = cy0 + (oy - cy0) * k
-    sc = 1 - 0.9 * k
-    rot = style.tilt * (1 - k)
-    alpha = 1 - k * 0.6
-  }
-  // 停住的時候照片在框裡慢慢放大、平移
-  const hold = Math.max(0, Math.min(1, (t - inT) / Math.max(0.1, T - inT - outT)))
-  const zoom = 1 + 0.08 * hold
-  const pan = style.side * 0.03 * (hold - 0.5) * srcW
-
-  ctx.save()
-  ctx.fillStyle = `rgba(40, 30, 22, ${0.38 * dim})`
-  ctx.fillRect(mx, my, mw, mh)
-  ctx.translate(cx, cy)
-  ctx.rotate(rot)
-  ctx.scale(sc * flipX, sc)
-  ctx.globalAlpha = alpha
-  // 陰影：貼近紙的深一點、往外散開的淡一點（像放在桌上）
-  ctx.fillStyle = '#FBFAF7'
-  ctx.shadowColor = 'rgba(20, 14, 10, 0.28)'
-  ctx.shadowBlur = 60
-  ctx.shadowOffsetX = 10
-  ctx.shadowOffsetY = 26
+/** 紙（米白、紙紋、左上亮右下暗），以 (0,0) 為中心 */
+function drawPaper(ctx: CanvasRenderingContext2D, W: number, H: number, color = '#FBFAF7') {
+  ctx.fillStyle = color
   ctx.fillRect(-W / 2, -H / 2, W, H)
-  ctx.shadowColor = 'rgba(20, 14, 10, 0.22)'
-  ctx.shadowBlur = 8
-  ctx.shadowOffsetX = 1
-  ctx.shadowOffsetY = 3
-  ctx.fillRect(-W / 2, -H / 2, W, H)
-  ctx.shadowColor = 'transparent'
-  ctx.shadowBlur = 0
-  ctx.shadowOffsetX = 0
-  ctx.shadowOffsetY = 0
-  // 紙紋＋光線（左上亮、右下暗一點）
   ctx.save()
-  ctx.globalAlpha = alpha * 0.04
+  ctx.globalAlpha *= 0.04
   ctx.fillStyle = ctx.createPattern(paperTexture(), 'repeat')!
   ctx.fillRect(-W / 2, -H / 2, W, H)
   ctx.restore()
   const light = ctx.createLinearGradient(-W / 2, -H / 2, W / 2, H / 2)
   light.addColorStop(0, 'rgba(255, 255, 255, 0.5)')
-  light.addColorStop(1, 'rgba(120, 105, 90, 0.04)')
+  light.addColorStop(1, 'rgba(120, 105, 90, 0.05)')
   ctx.fillStyle = light
   ctx.fillRect(-W / 2, -H / 2, W, H)
-  if (flipX >= 0) {
-    // 照片（裁在框裡，慢慢放大）
-    const x0 = -W / 2 + side
-    const y0 = -H / 2 + side
-    ctx.save()
+}
+
+/** 一頁相片紙：照片（慢慢放大）＋下面的字 */
+function drawPhotoPage(ctx: CanvasRenderingContext2D, g: ReturnType<typeof pageGeom>, img: HTMLCanvasElement, caption: string, zoom: number, pan: number) {
+  drawPaper(ctx, g.W, g.H)
+  const x0 = -g.W / 2 + g.side
+  const y0 = -g.H / 2 + g.side
+  const srcW = Math.min(img.width, img.height * g.ratio)
+  const srcH = srcW / g.ratio
+  const sw = srcW / zoom
+  const sh = srcH / zoom
+  const sx = Math.max(0, Math.min(img.width - sw, (img.width - sw) / 2 + pan * srcW))
+  ctx.drawImage(img, sx, (img.height - sh) / 2, sw, sh, x0, y0, g.fw, g.fh)
+  const gloss = ctx.createLinearGradient(x0, y0, x0 + g.fw, y0 + g.fh)
+  gloss.addColorStop(0, 'rgba(255, 255, 255, 0.10)')
+  gloss.addColorStop(0.5, 'rgba(255, 255, 255, 0)')
+  ctx.fillStyle = gloss
+  ctx.fillRect(x0, y0, g.fw, g.fh)
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)'
+  ctx.lineWidth = 2
+  ctx.strokeRect(x0 + 1, y0 + 1, g.fw - 2, g.fh - 2)
+  if (caption) {
+    const size = Math.round(g.W * 0.036)
+    ctx.fillStyle = 'rgba(95, 92, 88, 0.85)'
+    ctx.font = `300 ${size}px ${FONT}`
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    const ls = ctx as CanvasRenderingContext2D & { letterSpacing?: string }
+    if ('letterSpacing' in ls) ls.letterSpacing = `${Math.round(size * 0.12)}px`
+    let text = caption
+    while (text.length > 2 && ctx.measureText(text).width > g.fw) text = text.slice(0, -2) + '…'
+    ctx.fillText(text, x0 + 2, y0 + g.fh + g.bottom * 0.3)
+    if ('letterSpacing' in ls) ls.letterSpacing = '0px'
+  }
+}
+
+/** 封面頁：這個地方的名字和時間（從 caption「店名　12/3 14:20」拆出來） */
+function drawCoverPage(ctx: CanvasRenderingContext2D, g: ReturnType<typeof pageGeom>, caption: string) {
+  drawPaper(ctx, g.W, g.H, '#F4EEE3')
+  const [place, when] = caption.includes('　') ? caption.split('　') : ['', caption]
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.strokeStyle = 'rgba(125, 100, 80, 0.35)'
+  ctx.lineWidth = 2
+  ctx.strokeRect(-g.W / 2 + g.side, -g.H / 2 + g.side, g.W - g.side * 2, g.H - g.side * 2)
+  if (place) {
+    let size = Math.round(g.W * 0.1)
+    ctx.font = `700 ${size}px ${FONT}`
+    while (size > 24 && ctx.measureText(place).width > g.W - g.side * 4) ctx.font = `700 ${(size -= 4)}px ${FONT}`
+    ctx.fillStyle = TEXT
+    ctx.fillText(place, 0, -g.H * 0.04)
+  }
+  if (when) {
+    ctx.font = `400 ${Math.round(g.W * 0.045)}px ${FONT}`
+    ctx.fillStyle = TEXT_2
+    ctx.fillText(when, 0, place ? g.H * 0.08 : 0)
+  }
+}
+
+/**
+ * 翻頁：上面那頁從右下角翻起來（摺線是「角落 → 被拉到的位置」的中垂線），
+ * 翻起來的部分鏡射到另一邊畫成紙背，底下露出下一頁。p 0→1。以 (0,0) 為頁面中心。
+ */
+function pageTurn(ctx: CanvasRenderingContext2D, W: number, H: number, p: number, drawTop: () => void, drawUnder: () => void) {
+  drawUnder()
+  if (p >= 1) return
+  const cx = W / 2
+  const cy = H / 2
+  // 角落被拉往左上，拉超過頁面就完全翻過去
+  const px = cx + (-W * 1.65 - cx) * p
+  const py = cy + (-H * 0.75 - cy) * p
+  const dx = px - cx
+  const dy = py - cy
+  const len = Math.hypot(dx, dy)
+  if (len < 0.5) {
+    drawTop()
+    return
+  }
+  const nx = dx / len
+  const ny = dy / len
+  const mx = (cx + px) / 2
+  const my = (cy + py) / 2
+  const big = (W + H) * 4
+  // 半平面（摺線另一邊、離角落遠的那邊）：上面那頁還留著的部分
+  const halfPlane = (sign: 1 | -1) => {
     ctx.beginPath()
-    ctx.rect(x0, y0, fw, fh)
-    ctx.clip()
-    const sw = srcW / zoom
-    const sh = srcH / zoom
-    const sx = Math.max(0, Math.min(img.width - sw, (img.width - sw) / 2 + pan))
-    const sy = (img.height - sh) / 2
-    ctx.drawImage(img, sx, sy, sw, sh, x0, y0, fw, fh)
-    // 照片面有一點光澤、邊緣一條很淡的內陰影
-    const gloss = ctx.createLinearGradient(x0, y0, x0 + fw, y0 + fh)
-    gloss.addColorStop(0, 'rgba(255, 255, 255, 0.10)')
-    gloss.addColorStop(0.5, 'rgba(255, 255, 255, 0)')
-    ctx.fillStyle = gloss
-    ctx.fillRect(x0, y0, fw, fh)
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)'
-    ctx.lineWidth = 2
-    ctx.strokeRect(x0 + 1, y0 + 1, fw - 2, fh - 2)
-    ctx.restore()
-    // 下面的字：靠左、淡灰、細字，字距拉開
-    if (caption) {
-      const size = Math.round(W * 0.036)
-      ctx.fillStyle = 'rgba(95, 92, 88, 0.85)'
-      ctx.font = `300 ${size}px ${FONT}`
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
-      const ls = ctx as CanvasRenderingContext2D & { letterSpacing?: string }
-      if ('letterSpacing' in ls) ls.letterSpacing = `${Math.round(size * 0.12)}px`
-      let text = caption
-      while (text.length > 2 && ctx.measureText(text).width > fw) text = text.slice(0, -2) + '…'
-      ctx.fillText(text, x0 + 2, y0 + fh + bottom * 0.3)
-      if ('letterSpacing' in ls) ls.letterSpacing = '0px'
-    }
+    const ax = mx - ny * big
+    const ay = my + nx * big
+    const bx = mx + ny * big
+    const by = my - nx * big
+    ctx.moveTo(ax, ay)
+    ctx.lineTo(bx, by)
+    ctx.lineTo(bx + sign * nx * big, by + sign * ny * big)
+    ctx.lineTo(ax + sign * nx * big, ay + sign * ny * big)
+    ctx.closePath()
   }
+  // 1. 上面那頁還沒翻起來的部分
+  ctx.save()
+  halfPlane(1)
+  ctx.clip()
+  drawTop()
   ctx.restore()
-  // 閃光（從拍的地方轉出來那種）
-  if (flash > 0) {
-    ctx.save()
-    ctx.fillStyle = `rgba(255, 252, 240, ${0.45 * flash})`
-    ctx.fillRect(mx, my, mw, mh)
-    ctx.restore()
+  // 2. 翻起來那塊投在底下那頁的陰影（摺線附近）
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(-W / 2, -H / 2, W, H)
+  ctx.clip()
+  halfPlane(-1)
+  ctx.clip()
+  const sh = ctx.createLinearGradient(mx, my, mx - nx * 90, my - ny * 90)
+  sh.addColorStop(0, `rgba(30, 20, 12, ${0.35 * (1 - p)})`)
+  sh.addColorStop(1, 'rgba(30, 20, 12, 0)')
+  ctx.fillStyle = sh
+  ctx.fillRect(-big, -big, big * 2, big * 2)
+  ctx.restore()
+  // 3. 紙背：上面那頁鏡射過摺線，只留落在摺線這邊、而且原本在頁面裡的部分
+  const k = mx * nx + my * ny
+  ctx.save()
+  halfPlane(1)
+  ctx.clip()
+  ctx.transform(1 - 2 * nx * nx, -2 * nx * ny, -2 * nx * ny, 1 - 2 * ny * ny, 2 * k * nx, 2 * k * ny)
+  // 鏡射後的座標系裡：翻起來那塊＝頁面 ∩ 角落那邊
+  ctx.beginPath()
+  ctx.rect(-W / 2, -H / 2, W, H)
+  ctx.clip()
+  halfPlane(-1)
+  ctx.clip()
+  ctx.shadowColor = 'rgba(30, 20, 12, 0.35)'
+  ctx.shadowBlur = 24
+  ctx.fillStyle = '#EFEAE0'
+  ctx.fillRect(-W / 2, -H / 2, W, H)
+  ctx.shadowColor = 'transparent'
+  // 紙背的光：摺線附近暗、往外亮
+  const bg = ctx.createLinearGradient(mx, my, mx - nx * Math.min(W, H) * 0.6, my - ny * Math.min(W, H) * 0.6)
+  bg.addColorStop(0, 'rgba(120, 100, 80, 0.30)')
+  bg.addColorStop(0.35, 'rgba(255, 255, 255, 0.25)')
+  bg.addColorStop(1, 'rgba(160, 140, 120, 0.12)')
+  ctx.fillStyle = bg
+  ctx.fillRect(-W / 2, -H / 2, W, H)
+  ctx.restore()
+}
+
+function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: number }, img: HTMLCanvasElement, m: Media) {
+  const { ctx, mx, my, mw, mh } = p
+  const i = ph.index
+  const T = Math.max(0.1, ph.sec)
+  const t = ph.phase * T
+  const first = !m.same[i]
+  const last = !m.same[i + 1]
+  const flyT = first ? Math.min(0.45, T * 0.18) : 0
+  const turnT = Math.min(0.95, T * 0.35)
+  const outT = last ? Math.min(0.45, T * 0.18) : 0
+  // 同一個地方的第一張決定歪的角度，翻頁時整疊不動
+  let g0 = i
+  while (g0 > 0 && m.same[g0]) g0--
+  const tilt = photoStyle(g0).tilt
+  const caption = m.captions[i] ?? ''
+  const g = pageGeom(p, img)
+  const prevImg = !first ? m.big[i - 1] : null
+  const loc = m.locs[i]
+  const [ox, oy] = loc ? p.project(loc) : [mx + mw / 2, my + mh / 2]
+  const cx0 = mx + mw / 2
+  const cy0 = my + mh / 2
+
+  let cx = cx0
+  let cy = cy0
+  let sc = 1
+  let dim = 1
+  let turn = 1
+  if (first && t < flyT) {
+    const k = easeOut(t / flyT)
+    cx = ox + (cx0 - ox) * k
+    cy = oy + (cy0 - oy) * k
+    sc = 0.12 + 0.88 * k
+    dim = k
+    turn = 0
+  } else if (t < flyT + turnT) {
+    turn = easeInOut((t - flyT) / turnT)
   }
+  if (last && t > T - outT) {
+    const k = easeIn((t - (T - outT)) / outT)
+    dim = 1 - k
+    cx = cx0 + (ox - cx0) * k
+    cy = cy0 + (oy - cy0) * k
+    sc = 1 - 0.9 * k
+  }
+  const hold = Math.max(0, Math.min(1, (t - flyT - turnT) / Math.max(0.1, T - flyT - turnT - outT)))
+  const zoom = 1 + 0.06 * hold
+  const pan = photoStyle(i).side * 0.03 * (hold - 0.5)
+
+  ctx.save()
+  ctx.fillStyle = `rgba(40, 30, 22, ${0.38 * dim})`
+  ctx.fillRect(mx, my, mw, mh)
+  ctx.translate(cx, cy)
+  ctx.rotate(tilt * (last && t > T - outT ? dim : 1))
+  ctx.scale(sc, sc)
+  // 底下再墊一兩張紙的邊（像一疊相簿頁）
+  ctx.fillStyle = '#EDE8DE'
+  ctx.shadowColor = 'rgba(20, 14, 10, 0.3)'
+  ctx.shadowBlur = 50
+  ctx.shadowOffsetX = 8
+  ctx.shadowOffsetY = 22
+  ctx.save()
+  ctx.rotate(0.025)
+  ctx.fillRect(-g.W / 2 + 6, -g.H / 2 + 8, g.W, g.H)
+  ctx.restore()
+  ctx.shadowColor = 'rgba(20, 14, 10, 0.22)'
+  ctx.shadowBlur = 8
+  ctx.shadowOffsetX = 1
+  ctx.shadowOffsetY = 3
+  ctx.fillStyle = '#FBFAF7'
+  ctx.fillRect(-g.W / 2, -g.H / 2, g.W, g.H)
+  ctx.shadowColor = 'transparent'
+  ctx.shadowBlur = 0
+  ctx.shadowOffsetX = 0
+  ctx.shadowOffsetY = 0
+  const under = () => drawPhotoPage(ctx, g, img, caption, zoom, pan)
+  const top = () => {
+    if (prevImg) drawPhotoPage(ctx, pageGeom(p, prevImg), prevImg, m.captions[i - 1] ?? '', 1.06, photoStyle(i - 1).side * 0.015)
+    else drawCoverPage(ctx, g, caption)
+  }
+  // 上面那頁用自己的大小翻（前一張照片比例不同時）
+  const tg = prevImg ? pageGeom(p, prevImg) : g
+  if (turn <= 0) top()
+  else pageTurn(ctx, Math.max(tg.W, g.W), Math.max(tg.H, g.H), turn, top, under)
+  ctx.restore()
 }
 
 /** 顏色太淺時字用深色 */
@@ -833,6 +919,7 @@ export async function recordVideo(
     pins: [],
     locs: photos.map((x) => x.loc),
     captions: photos.map((x) => x.caption ?? ''),
+    same: photos.map((x, i) => i > 0 && samePlace({ day: plan.photos[i - 1].day, loc: photos[i - 1].loc }, { day: plan.photos[i].day, loc: x.loc })),
   }
   for (let i = 0; i < photos.length; i++) {
     if (hooks.signal?.aborted) throw new DOMException('已取消', 'AbortError')

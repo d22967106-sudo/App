@@ -94,6 +94,16 @@ export function planVideo(
  * 同一天的照片照時間排，位置只往前不往回（同一個地方經過兩次時，不會跳回早上那次）。
  * 沒有地點、或那天沒有路線＝null（影片裡平均排在那天的路線中間）。
  */
+/** 同一個地方拍的（同一天、相距 100 m 內）：影片裡一張接一張翻頁，中間不收回地圖 */
+export const SAME_PLACE_M = 100
+export function samePlace(a: { day: number; loc: GeoPoint | null } | undefined, b: { day: number; loc: GeoPoint | null } | undefined): boolean {
+  if (!a || !b || a.day !== b.day || !a.loc || !b.loc) return false
+  const k = Math.cos((a.loc.lat * Math.PI) / 180)
+  const dx = (b.loc.lng - a.loc.lng) * k * 111_320
+  const dy = (b.loc.lat - a.loc.lat) * 111_320
+  return Math.hypot(dx, dy) <= SAME_PLACE_M
+}
+
 export function photoFractions(routes: GeoPoint[][], photos: { day: number; loc: GeoPoint | null }[]): (number | null)[] {
   const prepared = routes.map((r) => {
     if (r.length < 2) return null
@@ -105,9 +115,16 @@ export function photoFractions(routes: GeoPoint[][], photos: { day: number; loc:
     return total > 0 ? { k, xy, cum, total } : null
   })
   const last = new Map<number, number>()
-  return photos.map(({ day, loc }) => {
+  const out: (number | null)[] = []
+  photos.forEach((ph, idx) => {
+    out.push(fraction(ph, idx))
+  })
+  return out
+  function fraction({ day, loc }: { day: number; loc: GeoPoint | null }, idx: number): number | null {
     const r = prepared[day]
     if (!r || !loc) return null
+    // 跟上一張同一個地方：停在同一點（翻頁中間不畫路線）
+    if (idx > 0 && samePlace(photos[idx - 1], photos[idx]) && out[idx - 1] != null) return out[idx - 1]
     const px = loc.lng * r.k
     const py = loc.lat
     const from = (last.get(day) ?? 0) * r.total
@@ -136,7 +153,7 @@ export function photoFractions(routes: GeoPoint[][], photos: { day: number; loc:
     const f = Math.min(1, bestAt / r.total)
     last.set(day, f)
     return f
-  })
+  }
 }
 
 type Seg = { t0: number; t1: number } & ({ kind: 'draw'; day: number; f0: number; f1: number } | { kind: 'photo'; day: number; index: number })

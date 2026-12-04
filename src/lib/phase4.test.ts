@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { calendarDays, categoryTotals, comparePeriod, eachDate, expenseSeries, firstWeekday, shiftMonth, sumExpenseUntil } from './stats'
 import { dayColor, dayDashed, dayTitle, formatTripRange, mergeTrips, normalizeSegments, tripDates, tripDaysText, guessHome, guessTripName, suggestTrips, summarizeTrip } from './trips'
 import { formatBytes, yearsLeft, yearsText } from './usage'
-import { AUTO_MAX_SEC, photoFractions, pickEvenly, planVideo, videoFrameAt } from './posterTimeline'
+import { AUTO_MAX_SEC, photoFractions, pickEvenly, planVideo, samePlace, videoFrameAt } from './posterTimeline'
 import type { PosterInput } from './poster'
 import type { Entry, TrackPoint, Trip } from './types'
 
@@ -338,5 +338,21 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
     ])
     expect(at[0]).toBeCloseTo(0.4, 1)
     expect(at[1]).toBeCloseTo(0.9, 1)
+  })
+
+  it('同一個地方拍的好幾張：停在同一點、一張接一張翻（中間不畫路線）', () => {
+    const route = [{ lat: 24, lng: 121 }, { lat: 24, lng: 121.0983 }]
+    const a = { day: 0, loc: { lat: 24.0003, lng: 121.05 } }
+    const b = { day: 0, loc: { lat: 24.0005, lng: 121.0504 } } // 約 45 m
+    const c = { day: 0, loc: { lat: 24, lng: 121.08 } }
+    expect(samePlace(a, b)).toBe(true)
+    expect(samePlace(b, c)).toBe(false)
+    expect(samePlace(a, { ...b, day: 1 })).toBe(false)
+    const at = photoFractions([route], [a, b, c])
+    expect(at[1]).toBe(at[0])
+    const plan = planVideo(1, [0, 0, 0], 'auto', { at })
+    // 第 1 張結束的下一刻就是第 2 張（中間沒有畫路線的空檔）
+    const t1 = 1.5 + 3 * at[0]! + 3
+    expect(videoFrameAt(p, t1 + 0.01, plan).photo?.index).toBe(1)
   })
 })
