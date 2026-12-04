@@ -795,19 +795,24 @@ function PosterPage({ id }: { id: string }) {
     abortRef.current = ac
     setVideo(null)
     try {
-      // 照片：顯示版（手機上、暫存或雲端），拿不到就用縮圖，都沒有就不放
+      // 照片：顯示版（手機上、暫存或雲端，長邊 2048），拿不到就用縮圖（長邊 400，會糊），都沒有就不放
       const srcs: VideoPhotoSrc[] = []
       const keep: number[] = []
+      let small = 0
       for (let i = 0; i < chosen.length; i++) {
         if (ac.signal.aborted) throw new DOMException('已取消', 'AbortError')
         setPreparing(`準備照片 ${i + 1} / ${chosen.length}`)
         const r = recs[i]
         if (!r) continue
-        const big = (await loadDisplay(r)).blob ?? r.thumb
+        const display = (await loadDisplay(r)).blob
+        const big = display ?? r.thumb
         if (!big) continue
+        if (!display) small++
         srcs.push({ blob: big, thumb: r.thumb, loc: chosen[i].loc, caption: chosen[i].caption })
         keep.push(i)
       }
+      // 大圖拿不到（沒網路、雲端下載失敗）只能用 400 px 的縮圖，影片裡會糊
+      if (small) toast(`${small} 張照片拿不到大圖，先用縮圖（會比較糊）；有網路時重新錄製會比較清楚`, 5000)
       if (keep.length < chosen.length) {
         toast(`${chosen.length - keep.length} 張照片拿不到，影片裡先不放`, 3500)
         plan = planVideo(input.days.length, keep.map((i) => chosen[i].day), length, { photoSec, at: keep.map((i) => at[plan.photos[i].src]) })
