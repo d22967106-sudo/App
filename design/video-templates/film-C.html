@@ -1,0 +1,178 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;700;900&family=Courier+Prime:wght@400;700&display=swap" rel="stylesheet">
+</head><body style="margin:0;background:#000"><canvas id="c" width="1080" height="1920" style="width:360px"></canvas>
+<script>
+const W = 1080, H = 1920
+const cv = document.getElementById('c'), ctx = cv.getContext('2d')
+const MONO = "'Courier Prime', monospace", SANS = "'Noto Sans TC', sans-serif"
+const AMBER = '#E9B44C', STAMP = '#FF9A2E', BASE = '#1C1916'
+const trip = { name: '環島', days: 9, km: 1234, photos: 156 }
+const days = [
+  { n: 1, date: '2026.12.01', stamp: "'26 12 01", title: '花蓮市區', photos: [['p0', '七星潭', '10:20'], ['p1', '東大門夜市', '19:05']] },
+  { n: 2, date: '2026.12.02', stamp: "'26 12 02", title: '太魯閣', photos: [['p4', '燕子口', '09:40'], ['p5', '長春祠', '13:15']] },
+  { n: 3, date: '2026.12.03', stamp: "'26 12 03", title: '蘇花公路', photos: [['p2', '清水斷崖', '11:40'], ['p3', '南方澳漁港', '16:30']] },
+]
+// 底片上的格子：每天開頭一格「片頭」（倒數圈＋天數），接著那天的照片，最後一格「完」
+const cells = []
+days.forEach((d, di) => { cells.push({ kind: 'leader', day: di }); d.photos.forEach((p, pi) => cells.push({ kind: 'photo', day: di, p })) })
+cells.push({ kind: 'end' })
+// 時間軸：停在每一格多久、換格 0.75 秒
+const MOVE = 0.75, INTRO = 1.6
+const hold = (c) => (c.kind === 'leader' ? 1.1 : c.kind === 'end' ? 3.2 : 2.8)
+const keys = [] // {t0, t1, cell}
+let t = INTRO
+cells.forEach((c, i) => { keys.push({ t0: t, t1: t + hold(c), i }); t += hold(c) + (i < cells.length - 1 ? MOVE : 0) })
+const DURATION = t
+const ease = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)
+function stateAt(t) {
+  if (t < INTRO) return { s: -1 + ease(Math.min(1, t / INTRO)), holdK: -1, holdT: 0 }
+  for (let k = 0; k < keys.length; k++) {
+    const a = keys[k]
+    if (t < a.t0) { const prev = keys[k - 1]; const x = (t - prev.t1) / MOVE; return { s: prev.i + ease(x), holdK: -1, holdT: 0, moving: x, from: prev.i } }
+    if (t <= a.t1) return { s: a.i, holdK: a.i, holdT: t - a.t0 }
+  }
+  return { s: cells.length - 1, holdK: cells.length - 1, holdT: 99 }
+}
+// 素材
+const imgs = {}
+const noise = document.createElement('canvas'); noise.width = noise.height = 512
+{ const x = noise.getContext('2d'), d = x.createImageData(512, 512); let sd = 3; const r = () => (sd = (sd * 16807) % 2147483647) / 2147483647
+  for (let i = 0; i < d.data.length; i += 4) { const v = r() * 255; d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = 255 } x.putImageData(d, 0, 0) }
+let rs = 11; const rnd = () => (rs = (rs * 16807) % 2147483647) / 2147483647
+
+const FW = 860, FH = 640, GAP = 70, PH_W = 740, PH_H = 560, CY = 1000
+function cellY(k, s) { return CY + (k - s) * (FH + GAP) }
+
+function drawStrip(st, t) {
+  const weave = (rnd() - 0.5) * 2.4
+  const x0 = (W - FW) / 2 + weave
+  ctx.save()
+  // 底片底色（帶一點琥珀）
+  ctx.fillStyle = BASE
+  ctx.fillRect(x0, 0, FW, H)
+  // 齒孔（跟著捲）
+  const pitch = 64, off = ((st.s * (FH + GAP)) % pitch + pitch) % pitch
+  ctx.fillStyle = 'rgba(222, 214, 198, 0.9)'
+  for (let y = -pitch - off; y < H + pitch; y += pitch) {
+    for (const hx of [x0 + 18, x0 + FW - 18 - 30]) { ctx.beginPath(); ctx.roundRect(hx, y, 30, 40, 6); ctx.fill() }
+  }
+  // 每一格
+  for (let k = 0; k < cells.length; k++) {
+    const cy = cellY(k, st.s)
+    if (cy < -FH || cy > H + FH) continue
+    const c = cells[k]
+    const px = x0 + (FW - PH_W) / 2, py = cy - PH_H / 2
+    // 片邊字
+    ctx.fillStyle = AMBER; ctx.font = `700 22px ${MONO}`; ctx.textBaseline = 'middle'
+    ctx.textAlign = 'left'; ctx.fillText(c.kind === 'photo' ? 'TRAVEL 400' : '', px, py - 30)
+    ctx.textAlign = 'right'; ctx.fillText(`▶ ${k + 1}A`, px + PH_W, py - 30)
+    ctx.save(); ctx.beginPath(); ctx.rect(px, py, PH_W, PH_H); ctx.clip()
+    const dist = Math.min(1, Math.abs(k - st.s))
+    if (c.kind === 'photo') {
+      const img = imgs[c.p[0]]
+      const active = st.holdK === k
+      const z = 1 + (active ? 0.06 * Math.min(1, st.holdT / hold(c)) : 0)
+      const sc = Math.max(PH_W / img.width, PH_H / img.height) * z
+      const w = img.width * sc, h = img.height * sc
+      ctx.drawImage(img, px + (PH_W - w) / 2, py + (PH_H - h) / 2, w, h)
+      // 暗角
+      const g = ctx.createRadialGradient(px + PH_W / 2, py + PH_H / 2, PH_H * 0.35, px + PH_W / 2, py + PH_H / 2, PH_W * 0.7)
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.35)')
+      ctx.fillStyle = g; ctx.fillRect(px, py, PH_W, PH_H)
+      // 日期戳：停住 0.4 秒後亮起（閃兩下）
+      if (active && st.holdT > 0.4) {
+        const on = st.holdT < 0.6 ? 1 : st.holdT < 0.7 ? 0 : 1
+        if (on) {
+          ctx.font = `700 46px ${MONO}`; ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic'
+          ctx.shadowColor = 'rgba(255, 110, 0, 0.9)'; ctx.shadowBlur = 18
+          ctx.fillStyle = STAMP; ctx.fillText(days[c.day].stamp, px + PH_W - 28, py + PH_H - 28)
+          ctx.shadowBlur = 0
+        }
+      }
+    } else {
+      // 片頭：倒數圈＋天數；結尾：FIN＋總數
+      ctx.fillStyle = '#2A2520'; ctx.fillRect(px, py, PH_W, PH_H)
+      const ox = px + PH_W / 2, oy = py + PH_H / 2
+      ctx.strokeStyle = 'rgba(233,180,76,0.55)'; ctx.lineWidth = 3
+      ctx.beginPath(); ctx.moveTo(px, oy); ctx.lineTo(px + PH_W, oy); ctx.moveTo(ox, py); ctx.lineTo(ox, py + PH_H); ctx.stroke()
+      ctx.beginPath(); ctx.arc(ox, oy, 230, 0, 7); ctx.stroke()
+      ctx.beginPath(); ctx.arc(ox, oy, 200, 0, 7); ctx.stroke()
+      // 倒數掃過的扇形
+      if (st.holdK === k && c.kind === 'leader') {
+        const a = Math.min(1, st.holdT / hold(c)) * Math.PI * 2
+        ctx.fillStyle = 'rgba(233,180,76,0.18)'; ctx.beginPath(); ctx.moveTo(ox, oy); ctx.arc(ox, oy, 200, -Math.PI / 2, -Math.PI / 2 + a); ctx.fill()
+      }
+      ctx.fillStyle = AMBER; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+      if (c.kind === 'leader') {
+        ctx.font = `700 40px ${MONO}`; ctx.fillText('DAY', ox, oy - 110)
+        ctx.font = `700 200px ${MONO}`; ctx.fillText(String(days[c.day].n).padStart(2, '0'), ox, oy + 20)
+      } else {
+        ctx.font = `700 120px ${MONO}`; ctx.fillText('FIN', ox, oy - 40)
+        ctx.font = `700 34px ${MONO}`; ctx.fillText(`${trip.days} DAYS · ${trip.km} KM`, ox, oy + 70)
+        ctx.fillText(`${trip.photos} PHOTOS`, ox, oy + 116)
+      }
+    }
+    // 不是正中間的格子暗下來
+    ctx.fillStyle = `rgba(0,0,0,${0.62 * dist})`; ctx.fillRect(px, py, PH_W, PH_H)
+    ctx.restore()
+  }
+  ctx.restore()
+}
+
+function frame(t) {
+  rs = 11 + Math.floor(t * 30) * 7
+  const st = stateAt(t)
+  ctx.fillStyle = '#111'; ctx.fillRect(0, 0, W, H)
+  drawStrip(st, t)
+  // 上下文字區的黑色漸層（讓字清楚）
+  let g = ctx.createLinearGradient(0, 0, 0, 440); g.addColorStop(0, 'rgba(10,10,10,0.97)'); g.addColorStop(0.68, 'rgba(10,10,10,0.92)'); g.addColorStop(1, 'rgba(10,10,10,0)')
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, 440)
+  g = ctx.createLinearGradient(0, H - 360, 0, H); g.addColorStop(0, 'rgba(10,10,10,0)'); g.addColorStop(0.4, 'rgba(10,10,10,0.9)'); g.addColorStop(1, 'rgba(10,10,10,0.97)')
+  ctx.fillStyle = g; ctx.fillRect(0, H - 360, W, 360)
+  // 現在是哪一天、哪一張
+  const ci = Math.max(0, Math.min(cells.length - 1, Math.round(st.s)))
+  const cur = cells[ci]
+  const near = Math.abs(st.s - Math.round(st.s)) // 0＝停住，0.5＝換格中
+  const textA = t < INTRO ? Math.max(0, (t - 0.3) / 0.8) : 1 - Math.min(1, near * 3)
+  ctx.save(); ctx.globalAlpha = Math.max(0, Math.min(1, textA))
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'
+  if (t < INTRO || cur.kind === 'end') {
+    ctx.fillStyle = AMBER; ctx.font = `700 38px ${MONO}`; ctx.fillText(`ROLL 01–${String(trip.days).padStart(2, '0')}`, 90, 150)
+    ctx.fillStyle = '#F2EDE4'; ctx.font = `900 120px ${SANS}`; ctx.fillText(trip.name, 84, 285)
+  } else {
+    const d = days[cur.day]
+    ctx.fillStyle = AMBER; ctx.font = `700 38px ${MONO}`; ctx.fillText(`ROLL ${String(d.n).padStart(2, '0')} · ${d.date}`, 90, 150)
+    ctx.fillStyle = '#F2EDE4'; ctx.font = `700 96px ${SANS}`; ctx.fillText(d.title, 84, 270)
+    ctx.font = `400 40px ${SANS}`; ctx.fillStyle = 'rgba(242,237,228,0.85)'
+    if (cur.kind === 'photo') ctx.fillText(`${cur.p[1]}　${cur.p[2]}`, 90, H - 120)
+    ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(242,237,228,0.55)'
+    ctx.fillText(`Day ${d.n} / ${trip.days}`, W - 90, H - 120)
+  }
+  ctx.restore()
+  // 漏光：換天的時候從右邊掃過一道橘紅光
+  if (st.moving != null && cells[st.from + 1]?.kind === 'leader' || (st.moving != null && cells[st.from + 1]?.kind === 'end')) {
+    const k = Math.sin(st.moving * Math.PI)
+    ctx.save(); ctx.globalCompositeOperation = 'screen'
+    const lx = W * (1.2 - st.moving * 0.9)
+    const lg = ctx.createRadialGradient(lx, H * 0.45, 0, lx, H * 0.45, W * 0.9)
+    lg.addColorStop(0, `rgba(255,140,40,${0.75 * k})`); lg.addColorStop(0.4, `rgba(230,60,30,${0.35 * k})`); lg.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.fillStyle = lg; ctx.fillRect(0, 0, W, H); ctx.restore()
+  }
+  // 顆粒＋輕微閃爍
+  ctx.save(); ctx.globalAlpha = 0.07; ctx.globalCompositeOperation = 'overlay'
+  const ox = Math.floor(rnd() * 512), oy = Math.floor(rnd() * 512)
+  for (let y = -oy; y < H; y += 512) for (let x = -ox; x < W; x += 512) ctx.drawImage(noise, x, y)
+  ctx.restore()
+  ctx.fillStyle = `rgba(255,240,220,${0.02 * rnd()})`; ctx.fillRect(0, 0, W, H)
+  // 開場從黑淡入、結尾淡出
+  const fade = t < 0.5 ? 1 - t / 0.5 : t > DURATION - 0.8 ? (t - (DURATION - 0.8)) / 0.8 : 0
+  if (fade > 0) { ctx.fillStyle = `rgba(0,0,0,${Math.min(1, fade)})`; ctx.fillRect(0, 0, W, H) }
+}
+window.DURATION = DURATION
+window.render = (t) => { frame(t); return cv.toDataURL('image/jpeg', 0.88) }
+;(async () => {
+  await document.fonts.load(`700 40px ${MONO}`); await document.fonts.load(`700 96px ${SANS}`); await document.fonts.load(`900 96px ${SANS}`); await document.fonts.load(`400 40px ${SANS}`)
+  for (const k of ['p0', 'p1', 'p2', 'p3', 'p4', 'p5']) { const im = new Image(); im.src = k + '.jpg'  // 示範照片 p0～p5.jpg 是從使用者給的參考圖裁的，沒放進 repo; await im.decode(); imgs[k] = im }
+  window.ready = true
+})()
+</script></body></html>
