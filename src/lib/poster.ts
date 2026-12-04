@@ -499,7 +499,7 @@ function drawCoverPage(ctx: CanvasRenderingContext2D, g: ReturnType<typeof pageG
 
 /** 翻頁方式（2026-12-04 使用者要「比較絲滑的版本」，先做四種給使用者選） */
 export type TurnStyle = 'corner' | 'book' | 'flip3d' | 'slide'
-let turnStyle: TurnStyle = 'book'
+let turnStyle: TurnStyle = 'slide'
 export function setTurnStyle(s: TurnStyle) {
   turnStyle = s
 }
@@ -683,7 +683,7 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
   const first = !m.same[i]
   const last = !m.same[i + 1]
   const flyT = first ? Math.min(0.45, T * 0.18) : 0
-  const turnT = turnStyle === 'slide' ? Math.min(0.8, T * 0.3) : Math.min(1.2, T * 0.4)
+  const turnT = turnStyle === 'slide' ? Math.min(0.6, T * 0.25) : Math.min(1.2, T * 0.4)
   const outT = last ? Math.min(0.45, T * 0.18) : 0
   // 同一個地方的第一張決定歪的角度，翻頁時整疊不動
   let g0 = i
@@ -719,9 +719,9 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
     cy = cy0 + (oy - cy0) * k
     sc = 1 - 0.9 * k
   }
-  const hold = Math.max(0, Math.min(1, (t - flyT - turnT) / Math.max(0.1, T - flyT - turnT - outT)))
-  const zoom = 1 + 0.06 * hold
-  const pan = photoStyle(i).side * 0.03 * (hold - 0.5)
+  // 照片翻開後就定住，不再慢慢放大或平移
+  const zoom = 1
+  const pan = 0
 
   ctx.save()
   ctx.fillStyle = `rgba(40, 30, 22, ${0.38 * dim})`
@@ -751,7 +751,7 @@ function drawPolaroid(p: Prepared, ph: { index: number; phase: number; sec: numb
   ctx.shadowOffsetY = 0
   // 每一頁都跟這張一樣大，上一張照片頁也用這個大小畫
   const top = (c: CanvasRenderingContext2D) => {
-    if (prevImg) drawPhotoPage(c, { ...g, ratio: pageGeom(p, prevImg).ratio }, prevImg, m.captions[i - 1] ?? '', 1.06, photoStyle(i - 1).side * 0.015)
+    if (prevImg) drawPhotoPage(c, { ...g, ratio: pageGeom(p, prevImg).ratio }, prevImg, m.captions[i - 1] ?? '', 1, 0)
     else drawCoverPage(c, g, caption)
   }
   if (turn <= 0) top(ctx)
