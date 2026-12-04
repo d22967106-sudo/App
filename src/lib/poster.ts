@@ -366,7 +366,9 @@ function drawPhotos(p: Prepared, f: FrameState, m: Media) {
   const img = m.big[f.photo.index]
   if (!img) return
   const ph = f.photo.phase
-  const k = ph < 0.2 ? ph / 0.2 : ph > 0.8 ? (1 - ph) / 0.2 : 1
+  // 放大、縮回各約 0.45 秒（短的照片最多各占 2 成），中間停住
+  const edge = Math.min(0.2, 0.45 / Math.max(0.1, f.photo.sec))
+  const k = ph < edge ? ph / edge : ph > 1 - edge ? (1 - ph) / edge : 1
   const ease = 1 - (1 - k) * (1 - k)
   const border = 14
   const maxW = mw - 90

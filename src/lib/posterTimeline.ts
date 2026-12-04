@@ -1,4 +1,5 @@
 import type { PosterDay, PosterInput } from './poster'
+import type { GeoPoint } from './types'
 
 /** 影片的時間軸（不碰畫布、不碰資料庫，方便測試） */
 
@@ -12,8 +13,8 @@ export interface FrameState {
   numbers: { km: number; places: number; photos: number; expense: number; steps: number }
   /** 左上角的「Day 2 · 花蓮」 */
   chip: { text: string; color: string } | null
-  /** 正在彈出的照片（plan.photos 的第幾張）；phase 0→1：彈出、停留、縮回 */
-  photo: { index: number; phase: number } | null
+  /** 正在彈出的照片（plan.photos 的第幾張）；phase 0→1：彈出、停留、縮回；sec＝這張總共幾秒 */
+  photo: { index: number; phase: number; sec: number } | null
   /** 已經播過的照片（plan.photos 的第幾張），在地圖上留小圓圖 */
   shown: number[]
 }
@@ -21,9 +22,13 @@ export interface FrameState {
 /** 開場、結尾定格的秒數 */
 export const INTRO = 1.5
 export const OUTRO = 3
-/** 自動判斷：每張照片停多久、每天畫路線多久、最長幾秒 */
-export const AUTO_PHOTO_SEC = 1.2
-export const AUTO_DAY_SEC = 1.5
+/**
+ * 自動判斷：每張照片停多久（預設；畫面上可以選 PHOTO_SEC_CHOICES）、每天畫路線多久、最長幾秒。
+ * 2026-12-04 使用者覺得 1.2 秒一張、一天 1.5 秒太快 → 照片預設 3 秒、一天 3 秒
+ */
+export const AUTO_PHOTO_SEC = 3
+export const PHOTO_SEC_CHOICES = [2, 3, 5] as const
+export const AUTO_DAY_SEC = 3
 export const AUTO_MAX_SEC = 600
 export const AUTO_MIN_SEC = 10
 /** 固定長度時：照片最多占畫路線時間的幾成、每張至少／最多停幾秒 */
@@ -33,8 +38,8 @@ const FIXED_PHOTO_MAX = 1.5
 
 export interface VideoPlan {
   duration: number
-  /** 要放進影片的照片：原本清單的第幾張、第幾天（照時間排好） */
-  photos: { src: number; day: number }[]
+  /** 要放進影片的照片：原本清單的第幾張、第幾天（照時間排好）、在那天路線上的位置（0～1，沒有地點＝null） */
+  photos: { src: number; day: number; at: number | null }[]
   photoSec: number
   /** 每天畫路線的秒數（不含照片） */
   daySec: number
@@ -51,18 +56,26 @@ export function pickEvenly(n: number, k: number): number[] {
 /**
  * 決定影片長度與要放的照片。
  * photoDays：每張照片是第幾天（照時間排好）。length＝'auto' 時依照片張數決定長度（最長 600 秒）。
+ * at：每張照片在那天路線上的位置（photoFractions 算的），路線畫到那裡才停下來放照片。
  */
-export function planVideo(nDays: number, photoDays: number[], length: number | 'auto'): VideoPlan {
+export function planVideo(
+  nDays: number,
+  photoDays: number[],
+  length: number | 'auto',
+  opts: { photoSec?: number; at?: (number | null)[] } = {},
+): VideoPlan {
   const days = Math.max(1, nDays)
+  const pick = (idx: number[]) => idx.map((i) => ({ src: i, day: photoDays[i], at: opts.at?.[i] ?? null }))
   if (length === 'auto') {
+    const per = opts.photoSec ?? AUTO_PHOTO_SEC
     const fixed = INTRO + OUTRO + days * AUTO_DAY_SEC
-    const room = Math.max(0, Math.floor((AUTO_MAX_SEC - fixed) / AUTO_PHOTO_SEC))
+    const room = Math.max(0, Math.floor((AUTO_MAX_SEC - fixed) / per))
     const idx = pickEvenly(photoDays.length, room)
-    const raw = fixed + idx.length * AUTO_PHOTO_SEC
+    const raw = fixed + idx.length * per
     const duration = Math.min(AUTO_MAX_SEC, Math.max(AUTO_MIN_SEC, raw))
     // 太短時拉長畫路線的時間補到 10 秒
-    const daySec = (duration - INTRO - OUTRO - idx.length * AUTO_PHOTO_SEC) / days
-    return { duration, photos: idx.map((i) => ({ src: i, day: photoDays[i] })), photoSec: AUTO_PHOTO_SEC, daySec }
+    const daySec = (duration - INTRO - OUTRO - idx.length * per) / days
+    return { duration, photos: pick(idx), photoSec: per, daySec }
   }
   const avail = Math.max(1, length - INTRO - OUTRO)
   const budget = photoDays.length ? avail * FIXED_PHOTO_SHARE : 0
@@ -70,29 +83,101 @@ export function planVideo(nDays: number, photoDays: number[], length: number | '
   const photoSec = idx.length ? Math.min(FIXED_PHOTO_MAX, budget / idx.length) : 0
   return {
     duration: length,
-    photos: idx.map((i) => ({ src: i, day: photoDays[i] })),
+    photos: pick(idx),
     photoSec,
     daySec: (avail - idx.length * photoSec) / days,
   }
 }
 
+/**
+ * 每張照片在那天路線上的位置（照路線長度的 0～1）：找路線上離拍照地點最近的地方。
+ * 同一天的照片照時間排，位置只往前不往回（同一個地方經過兩次時，不會跳回早上那次）。
+ * 沒有地點、或那天沒有路線＝null（影片裡平均排在那天的路線中間）。
+ */
+export function photoFractions(routes: GeoPoint[][], photos: { day: number; loc: GeoPoint | null }[]): (number | null)[] {
+  const prepared = routes.map((r) => {
+    if (r.length < 2) return null
+    const k = Math.cos((r[0].lat * Math.PI) / 180)
+    const xy = r.map((q) => [q.lng * k, q.lat] as const)
+    const cum = [0]
+    for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]))
+    const total = cum[cum.length - 1]
+    return total > 0 ? { k, xy, cum, total } : null
+  })
+  const last = new Map<number, number>()
+  return photos.map(({ day, loc }) => {
+    const r = prepared[day]
+    if (!r || !loc) return null
+    const px = loc.lng * r.k
+    const py = loc.lat
+    const from = (last.get(day) ?? 0) * r.total
+    let best = Infinity
+    let bestAt = from
+    for (let i = 1; i < r.xy.length; i++) {
+      if (r.cum[i] < from) continue
+      const [ax, ay] = r.xy[i - 1]
+      const [bx, by] = r.xy[i]
+      const dx = bx - ax
+      const dy = by - ay
+      const len2 = dx * dx + dy * dy
+      let u = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0
+      u = Math.max(0, Math.min(1, u))
+      let along = r.cum[i - 1] + u * (r.cum[i] - r.cum[i - 1])
+      if (along < from) {
+        along = from
+        u = (from - r.cum[i - 1]) / (r.cum[i] - r.cum[i - 1] || 1)
+      }
+      const d = Math.hypot(ax + dx * u - px, ay + dy * u - py)
+      if (d < best) {
+        best = d
+        bestAt = along
+      }
+    }
+    const f = Math.min(1, bestAt / r.total)
+    last.set(day, f)
+    return f
+  })
+}
+
 type Seg = { t0: number; t1: number } & ({ kind: 'draw'; day: number; f0: number; f1: number } | { kind: 'photo'; day: number; index: number })
 
-/** 把計畫排成一段一段：每天的路線依那天的照片張數切成幾份，每份畫完彈出一張照片 */
+/**
+ * 把計畫排成一段一段：每天的路線畫到照片拍的地方就停住、彈出照片，再接著畫（路線速度一天之內固定）。
+ * 沒有位置的照片平均排在前後兩張之間。
+ */
 function schedule(nDays: number, plan: VideoPlan): Seg[] {
   const segs: Seg[] = []
   let t = INTRO
   for (let d = 0; d < nDays; d++) {
     const mine = plan.photos.map((p, i) => ({ ...p, i })).filter((p) => p.day === d)
-    const piece = plan.daySec / (mine.length + 1)
-    for (let k = 0; k <= mine.length; k++) {
-      segs.push({ kind: 'draw', day: d, f0: k / (mine.length + 1), f1: (k + 1) / (mine.length + 1), t0: t, t1: t + piece })
-      t += piece
-      if (k < mine.length) {
-        segs.push({ kind: 'photo', day: d, index: mine[k].i, t0: t, t1: t + plan.photoSec })
-        t += plan.photoSec
+    // 每張照片停在路線的哪裡：有位置用位置，沒有就在前後有位置的照片之間平均排；只往前不往回
+    const stops: number[] = []
+    for (let k = 0; k < mine.length; k++) {
+      const prev = k ? stops[k - 1] : 0
+      let f = mine[k].at
+      if (f == null) {
+        let j = k + 1
+        while (j < mine.length && mine[j].at == null) j++
+        const next = j < mine.length ? Math.max(prev, mine[j].at!) : 1
+        f = prev + (next - prev) / (j - k + 1)
       }
+      stops.push(Math.max(prev, Math.min(1, f)))
     }
+    let f0 = 0
+    const draw = (f1: number) => {
+      const dt = plan.daySec * (f1 - f0)
+      if (dt > 1e-6) {
+        segs.push({ kind: 'draw', day: d, f0, f1, t0: t, t1: t + dt })
+        t += dt
+      }
+      f0 = f1
+    }
+    for (let k = 0; k < mine.length; k++) {
+      draw(stops[k])
+      segs.push({ kind: 'photo', day: d, index: mine[k].i, t0: t, t1: t + plan.photoSec })
+      t += plan.photoSec
+    }
+    draw(1)
   }
   return segs
 }
@@ -126,7 +211,7 @@ export function videoFrameAt(p: { input: PosterInput; days: { day: PosterDay }[]
       if (s.kind === 'draw') progress = s.day + s.f0 + ((t - s.t0) / (s.t1 - s.t0)) * (s.f1 - s.f0)
       else {
         progress = s.day + segs.filter((x) => x.kind === 'draw' && x.day === s.day && x.t1 <= s.t0).reduce((m, x) => Math.max(m, (x as { f1: number }).f1), 0)
-        photo = { index: s.index, phase: (t - s.t0) / (s.t1 - s.t0) }
+        photo = { index: s.index, phase: (t - s.t0) / (s.t1 - s.t0), sec: s.t1 - s.t0 }
       }
       break
     }

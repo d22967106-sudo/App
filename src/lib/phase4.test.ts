@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { calendarDays, categoryTotals, comparePeriod, eachDate, expenseSeries, firstWeekday, shiftMonth, sumExpenseUntil } from './stats'
 import { dayColor, dayDashed, dayTitle, formatTripRange, mergeTrips, normalizeSegments, tripDates, tripDaysText, guessHome, guessTripName, suggestTrips, summarizeTrip } from './trips'
 import { formatBytes, yearsLeft, yearsText } from './usage'
-import { AUTO_MAX_SEC, pickEvenly, planVideo, videoFrameAt } from './posterTimeline'
+import { AUTO_MAX_SEC, photoFractions, pickEvenly, planVideo, videoFrameAt } from './posterTimeline'
 import type { PosterInput } from './poster'
 import type { Entry, TrackPoint, Trip } from './types'
 
@@ -262,12 +262,14 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
   } as PosterInput
   const p = { input, days: input.days.map((d) => ({ day: d, pts: [], cum: [0] })) }
 
-  it('依照片張數決定長度：每張 1.2 秒＋每天 1.5 秒＋開場結尾', () => {
+  it('依照片張數決定長度：每張 3 秒（可選）＋每天 3 秒＋開場結尾', () => {
     const plan = planVideo(2, [0, 0, 1, 1], 'auto')
     expect(plan.photos).toHaveLength(4)
-    expect(plan.duration).toBeCloseTo(1.5 + 3 + 2 * 1.5 + 4 * 1.2)
+    expect(plan.duration).toBeCloseTo(1.5 + 3 + 2 * 3 + 4 * 3)
+    expect(planVideo(2, [0, 0, 1, 1], 'auto', { photoSec: 5 }).duration).toBeCloseTo(1.5 + 3 + 2 * 3 + 4 * 5)
     // 沒照片也至少 10 秒
-    expect(planVideo(2, [], 'auto').duration).toBe(10)
+    expect(planVideo(2, [], 'auto').duration).toBeCloseTo(1.5 + 3 + 2 * 3)
+    expect(planVideo(1, [], 'auto').duration).toBe(10)
   })
 
   it('照片太多：最長 600 秒，平均挑', () => {
@@ -290,17 +292,51 @@ describe('軌跡影片放照片（自動判斷長度）', () => {
 
   it('畫到照片時路線停住、照片彈出；播過的照片留在地圖上', () => {
     const plan = planVideo(2, [0, 0, 1, 1], 'auto')
-    // 第 1 天：畫 0.5 秒 → 照片 1.2 秒 → 畫 0.5 秒 → 照片 1.2 秒 → 畫 0.5 秒
-    const during = videoFrameAt(p, 1.5 + 0.5 + 0.6, plan)
+    // 沒有地點：第 1 天平均排：畫 1 秒 → 照片 3 秒 → 畫 1 秒 → 照片 3 秒 → 畫 1 秒
+    const during = videoFrameAt(p, 1.5 + 1 + 1.5, plan)
     expect(during.photo?.index).toBe(0)
     expect(during.photo?.phase).toBeCloseTo(0.5)
+    expect(during.photo?.sec).toBeCloseTo(3)
     expect(during.progress).toBeCloseTo(1 / 3)
-    const after = videoFrameAt(p, 1.5 + 0.5 + 1.2 + 0.25, plan)
+    const after = videoFrameAt(p, 1.5 + 1 + 3 + 0.5, plan)
     expect(after.photo).toBeNull()
     expect(after.shown).toEqual([0])
     expect(after.progress).toBeCloseTo(0.5)
     const end = videoFrameAt(p, plan.duration - 1, plan)
     expect(end.shown).toEqual([0, 1, 2, 3])
     expect(end.progress).toBe(2)
+  })
+
+  it('路線畫到照片拍的地方才停下來放照片（2026-12-04 使用者要求）', () => {
+    // 第 1 天往東 10 km 的直線；照片在 2 km、8 km 處，第 2 天沒有路線
+    const route = [{ lat: 24, lng: 121 }, { lat: 24, lng: 121.0983 }]
+    const at = photoFractions([route, []], [
+      { day: 0, loc: { lat: 24.001, lng: 121.0197 } },
+      { day: 0, loc: { lat: 24, lng: 121.0786 } },
+      { day: 1, loc: { lat: 24, lng: 121 } },
+    ])
+    expect(at[0]).toBeCloseTo(0.2, 1)
+    expect(at[1]).toBeCloseTo(0.8, 1)
+    expect(at[2]).toBeNull()
+    const plan = planVideo(2, [0, 0, 1], 'auto', { at })
+    // 第 1 天畫路線 3 秒：畫到 2 km（0.6 秒）停住放第 1 張
+    const f = videoFrameAt(p, 1.5 + 0.6 + 1, plan)
+    expect(f.photo?.index).toBe(0)
+    expect(f.progress).toBeCloseTo(at[0]!)
+    // 第 2 張停在 8 km
+    const g = videoFrameAt(p, 1.5 + 0.6 + 3 + 1.8 + 1, plan)
+    expect(g.photo?.index).toBe(1)
+    expect(g.progress).toBeCloseTo(at[1]!)
+  })
+
+  it('同一個地方經過兩次：照片位置只往前，不跳回早上那次', () => {
+    // 去：往東 10 km；回：往西回到起點
+    const route = [{ lat: 24, lng: 121 }, { lat: 24, lng: 121.0983 }, { lat: 24, lng: 121 }]
+    const at = photoFractions([route], [
+      { day: 0, loc: { lat: 24, lng: 121.0786 } }, // 去程 8 km（全程 0.4）
+      { day: 0, loc: { lat: 24, lng: 121.0197 } }, // 回程 2 km 處（全程 0.9），不是去程 0.1
+    ])
+    expect(at[0]).toBeCloseTo(0.4, 1)
+    expect(at[1]).toBeCloseTo(0.9, 1)
   })
 })

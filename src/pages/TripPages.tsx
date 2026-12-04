@@ -26,7 +26,7 @@ import { isDateKey, shiftDate, toDateKey } from '../lib/ledger'
 import { canRecordVideo, recordVideo, renderPoster, type PosterBasemap, type PosterInput, type PosterRatio, type VideoPhotoSrc, type VideoResult } from '../lib/poster'
 import { drawnDayRoute } from '../lib/dayRoute'
 import { onRouteSettingsChange } from '../lib/snap'
-import { estimateVideoBytes, planVideo, videoBitrate } from '../lib/posterTimeline'
+import { AUTO_PHOTO_SEC, estimateVideoBytes, photoFractions, PHOTO_SEC_CHOICES, planVideo, videoBitrate } from '../lib/posterTimeline'
 import { formatBytes } from '../lib/usage'
 import {
   dayColor,
@@ -679,6 +679,7 @@ function PosterPage({ id }: { id: string }) {
   const [imageRatio, setImageRatio] = useState<PosterRatio>('4:5')
   const [videoRatio, setVideoRatio] = useState<PosterRatio>('9:16')
   const [length, setLength] = useState<number | 'auto'>('auto')
+  const [photoSec, setPhotoSec] = useState<number>(AUTO_PHOTO_SEC)
   const [basemap, setBasemap] = useState<PosterBasemap>('tea')
   const [showMoney, setShowMoney] = useState(true)
   const [showNames, setShowNames] = useState(true)
@@ -752,12 +753,14 @@ function PosterPage({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input])
 
-  useEffect(() => setVideo(null), [length])
+  useEffect(() => setVideo(null), [length, photoSec])
 
   const record = async () => {
     if (!input || !data) return
     const all = await tripPhotos(data.trip)
-    let plan = planVideo(input.days.length, all.map((x) => x.day), length)
+    // 路線畫到照片拍的地方才停下來放照片
+    const at = photoFractions(input.days.map((d) => d.route), all)
+    let plan = planVideo(input.days.length, all.map((x) => x.day), length, { photoSec, at })
     const chosen = plan.photos.map((p) => all[p.src])
     // 先看要下載幾張，問過再開始
     const recs = await Promise.all(chosen.map((c) => getPhoto(c.id)))
@@ -794,7 +797,7 @@ function PosterPage({ id }: { id: string }) {
       }
       if (keep.length < chosen.length) {
         toast(`${chosen.length - keep.length} 張照片拿不到，影片裡先不放`, 3500)
-        plan = planVideo(input.days.length, keep.map((i) => chosen[i].day), length)
+        plan = planVideo(input.days.length, keep.map((i) => chosen[i].day), length, { photoSec, at: keep.map((i) => at[plan.photos[i].src]) })
       }
       setRecDuration(plan.duration)
       setRecording(0)
@@ -878,6 +881,18 @@ function PosterPage({ id }: { id: string }) {
               </button>
               {VIDEO_LENGTHS.map((n) => (
                 <button key={n} aria-pressed={length === n} disabled={isRecording} onClick={() => setLength(n)}>
+                  {n} 秒
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {mode === 'video' && length === 'auto' && (
+          <div className="kv">
+            <span>每張照片</span>
+            <div className="segmented small three" role="group" aria-label="每張照片停留">
+              {PHOTO_SEC_CHOICES.map((n) => (
+                <button key={n} aria-pressed={photoSec === n} disabled={isRecording} onClick={() => setPhotoSec(n)}>
                   {n} 秒
                 </button>
               ))}
