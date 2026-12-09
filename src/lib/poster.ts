@@ -1013,7 +1013,7 @@ export async function recordVideo(
     onPreparing?: (done: number, total: number) => void
     signal?: AbortSignal
     /** 配樂：ctx 要在使用者點按鈕時就建立（iPhone 才會出聲），buffer 是解碼好的音樂 */
-    music?: { ctx: AudioContext; buffer: AudioBuffer }
+    music?: { ctx: AudioContext; buffer: AudioBuffer; loopStart?: number }
   },
 ): Promise<VideoResult> {
   const music = hooks.music
@@ -1064,13 +1064,17 @@ export async function recordVideo(
   // 配樂：音樂接到一條音軌，跟畫面一起錄（手機本身不出聲）；比影片短就重複播，頭尾淡入淡出
   let song: AudioBufferSourceNode | null = null
   if (music) {
-    const { ctx, buffer } = music
+    const { ctx, buffer, loopStart } = music
     if (ctx.state !== 'running') await ctx.resume().catch(() => {})
     const dest = ctx.createMediaStreamDestination()
     const g = ctx.createGain()
     song = ctx.createBufferSource()
     song.buffer = buffer
     song.loop = buffer.duration < duration
+    if (song.loop && loopStart) {
+      song.loopStart = loopStart
+      song.loopEnd = buffer.duration
+    }
     song.connect(g).connect(dest)
     const now = ctx.currentTime
     const fade = Math.min(2.5, duration / 4)

@@ -3323,3 +3323,14 @@ button:disabled {
 .settings-link small.quota-text {
   color: var(--danger);
 }
+
+/* 影片內建音樂：四首排成 2×2 */
+.segmented.small.tracks {
+  grid-template-columns: repeat(2, auto);
+}
+
+.segmented.small.tracks button {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
