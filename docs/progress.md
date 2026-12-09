@@ -18,6 +18,8 @@
 
 ## 目前狀態
 
+**2026-12-09 配樂改用 Kevin MacLeod 真人錄製的曲子（進行中）：** 使用者聽了四首合成音樂說「都很難聽，要適合旅行的輕快音樂」→ 程式合成的音色做不好，改用真的音樂。FreePD（CC0）已關站；使用者選了 Kevin MacLeod（incompetech.com，CC BY 4.0，條件是標出處：「曲名」Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0）。雲端環境新建了個人環境「App」，網路多開 incompetech.com（曲目清單 `https://incompetech.com/music/royalty-free/pieces.json`，mp3 在 `/music/royalty-free/mp3-royaltyfree/<曲名>.mp3`）。給使用者試聽 6 首（各開頭 30 秒）：Carefree、Life of Riley、Happy Alley、Carpe Diem、Beachfront Celebration、Montauk Point，**等使用者選**。之後要做：選中的曲子壓成 m4a 放進 `public/music/`（用到才下載，不要預先快取）、內建音樂改成載入這些檔案、影片結尾在出處那行加「音樂：曲名 by Kevin MacLeod（CC BY 4.0）」、拿掉合成的四首。
+
 **2026-12-09 內建音樂改成四首輕快的（工作分支 `claude/stoic-ride-a7pxe9`，還沒發布，等使用者聽過說好聽）：** 使用者「給點輕快的音樂來聽聽」→ `music.ts` 改成 `MUSIC_TRACKS` 四首：晴天小跳步（118 BPM，烏克麗麗刷弦＋拍手＋沙鈴）、公路兜風（112 BPM，四拍大鼓＋八分音符低音＋方波旋律）、海邊口哨（100 BPM 微搖擺，口哨顫音＋電鋼琴＋邊擊）、彈跳鋼琴（128 BPM，鋼琴＋小鼓）。每首 4 小節和弦＋兩組旋律輪流，前 2 小節前奏；合成後把最大聲調到 −1 dB、頭尾淡入淡出。影片超過 60 秒只合成前奏＋整數段，`loopStart` 從前奏後接回去重複播（手機上算太久）。畫面：配樂「內建音樂」下多一排「曲子」2×2 選擇。試聽檔在對話裡給使用者（m4a）。
 
 **2026-12-04 純路線影片＋配樂（已發布）：** 使用者說「我想生成純路線影片，配個音樂」→ 影片選項加「放照片」開關（關掉＝不放照片，長度依天數：開場 1.5＋每天 3＋結尾 3 秒）與「配樂」：無／內建輕音樂／選音樂檔。內建輕音樂在 `src/lib/music.ts` 用 OfflineAudioContext 現場合成（C→G→Am→F、84 BPM、和弦鋪底＋低音＋撥弦琶音＋回音，頭尾淡入淡出，沒有版權問題）；音樂檔從「檔案」App 選（Apple Music 的歌有保護選不到），比影片短就重複播。`recordVideo(hooks.music)` 把音樂接到 MediaStreamDestination 的音軌加進 canvas 串流一起錄（手機本身不出聲），`pickMime(audio)` 優先 `avc1,mp4a.40.2`。AudioContext 一定要在按「錄製」那一刻、第一個 await 之前建立並 resume（iPhone 規定），所以 `record()` 先建再呼叫 `recordWith(actx)`。Chromium 實測錄出的檔案有音軌。**待 iPhone 實測**：Safari 錄出來有沒有聲音、靜音開關會不會影響。
