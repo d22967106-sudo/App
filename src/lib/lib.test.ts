@@ -374,3 +374,21 @@ function makeJpegWithExif(date: string): ArrayBuffer {
   o.setUint16(12 + tiff.length, 0xffd9)
   return out.buffer
 }
+
+describe('資料庫連線被關掉後自動重連（2026-12-13 iPhone 背景後存檔失敗）', () => {
+  beforeEach(async () => {
+    await db.resetDBForTests()
+    indexedDB.deleteDatabase('ledger-diary')
+  })
+
+  it('連線被關掉後還是存得進去', async () => {
+    const e = entry({ title: '早餐', amount: 60 })
+    await db.saveEntry(e)
+    // 模擬 Safari 在背景把連線關掉
+    ;(await db.getDB()).close()
+    const e2 = entry({ title: '午餐', amount: 120 })
+    await db.saveEntry(e2)
+    expect((await db.getEntry(e2.id))?.title).toBe('午餐')
+    expect((await db.getEntry(e.id))?.title).toBe('早餐')
+  })
+})

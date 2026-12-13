@@ -46,8 +46,49 @@ const DB_VERSION = 4
 
 let dbPromise: Promise<IDBPDatabase<LedgerDB>> | null = null
 
-export function getDB(): Promise<IDBPDatabase<LedgerDB>> {
-  dbPromise ??= openDB<LedgerDB>(DB_NAME, DB_VERSION, {
+/**
+ * 取得資料庫連線。
+ * iPhone 上 App 放在背景一陣子，Safari 會把 IndexedDB 連線關掉，之後再用會出現
+ * 「The database connection is closing」（2026-12-13 使用者存紀錄時遇到）。
+ * 所以每次拿連線前先試開一個交易，開不了就重新連線。
+ */
+export async function getDB(): Promise<IDBPDatabase<LedgerDB>> {
+  for (let i = 0; i < 2; i++) {
+    const p = (dbPromise ??= openLedgerDB())
+    let db: IDBPDatabase<LedgerDB>
+    try {
+      db = await p
+    } catch (e) {
+      if (dbPromise === p) dbPromise = null
+      throw e
+    }
+    try {
+      db.transaction('meta')
+      return db
+    } catch {
+      // 連線已經關了（或正在關）：丟掉重連
+      if (dbPromise === p) dbPromise = null
+      try {
+        db.close()
+      } catch {
+        /* 已經關了 */
+      }
+    }
+  }
+  return (dbPromise ??= openLedgerDB())
+}
+
+function openLedgerDB(): Promise<IDBPDatabase<LedgerDB>> {
+  const p: Promise<IDBPDatabase<LedgerDB>> = openDB<LedgerDB>(DB_NAME, DB_VERSION, {
+    // 瀏覽器自己把連線關掉（iOS 背景太久等）：下次重新連
+    terminated() {
+      if (dbPromise === p) dbPromise = null
+    },
+    // 別的分頁要升級資料庫：先讓出來，下次重新連
+    blocking() {
+      if (dbPromise === p) dbPromise = null
+      void p.then((db) => db.close())
+    },
     upgrade(db, oldVersion, _newVersion, tx) {
       if (oldVersion < 1) {
         const entries = db.createObjectStore('entries', { keyPath: 'id' })
@@ -85,7 +126,7 @@ export function getDB(): Promise<IDBPDatabase<LedgerDB>> {
       }
     },
   })
-  return dbPromise
+  return p
 }
 
 type AnyTx = IDBPTransaction<LedgerDB, StoreName[], 'readwrite'>
