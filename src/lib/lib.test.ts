@@ -415,3 +415,21 @@ describe('資料庫連線被關掉後自動重連（2026-12-13 iPhone 背景後�
     expect((await db.getEntry(e.id))?.title).toBe('早餐')
   })
 })
+
+describe('停留取名（2026-12-26「惠群 → 惠群」）', () => {
+  it('一筆紀錄只替最近的一個停留取名；記住的店名當天用過就不再給別的停留', async () => {
+    const { namesFromLocal } = await import('./stayNames')
+    const shop = { lat: 25.03, lng: 121.45 }
+    const home = { lat: 25.0306, lng: 121.4508 } // 約 100 m 外
+    const t = new Date(2026, 11, 26, 11, 0).getTime()
+    const stays = [
+      { id: 'home', ...home, start: t - 3 * 3600e3, end: t + 12 * 60e3, fromDayStart: true, toDayEnd: false },
+      { id: 'shop', ...shop, start: t + 12 * 60e3, end: t + 41 * 60e3, fromDayStart: false, toDayEnd: false },
+    ]
+    const e = entry({ title: '惠群', placeId: 'p1', time: t + 30 * 60e3, location: { ...shop, name: '文聖里 · 新北市' } })
+    const places = [{ id: 'p1', name: '惠群', lat: shop.lat, lng: shop.lng, categoryId: null, recentAmounts: [], currency: 'TWD', visits: 3, lastVisit: t }]
+    const names = namesFromLocal(stays, [e], places)
+    expect(names.shop).toBe('惠群')
+    expect(names.home).toBeUndefined()
+  })
+})
