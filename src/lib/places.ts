@@ -1,4 +1,4 @@
-import { getAllPlaces, newId, putPlace } from './db'
+import { getAllEntries, getAllPlaces, getMeta, newId, putPlace, setMeta } from './db'
 import { distanceM } from './geo'
 import type { Entry, GeoPoint, Place } from './types'
 
@@ -63,6 +63,9 @@ export async function rememberPlace(entry: Entry): Promise<string | null> {
         recentAmounts: isNewVisit ? [...existing.recentAmounts, ...amounts].slice(-10) : existing.recentAmounts,
         visits: existing.visits + (isNewVisit ? 1 : 0),
         lastVisit: Math.max(existing.lastVisit, entry.time),
+        // 編輯同一筆紀錄改了地點（例如回家才記帳、之後才把地點改到店）：店的位置跟著改。
+        // 以前不會改，店一直記在第一次存檔的地方，附近的停留就被叫成這家店（2026-12-26 使用者回報「名谷」）
+        ...(isNewVisit ? {} : { lat: entry.location.lat, lng: entry.location.lng }),
       }
     : {
         id: newId(),
@@ -77,4 +80,24 @@ export async function rememberPlace(entry: Entry): Promise<string | null> {
       }
   await putPlace(place)
   return place.id
+}
+
+/**
+ * 一次性修正舊資料：記住的店如果離所有用到它的紀錄都超過 SAME_PLACE_M，
+ * 表示紀錄後來改過地點、店沒跟著改 → 搬到最近一筆紀錄的地點。
+ */
+export async function repairPlaceLocations(): Promise<number> {
+  const FLAG = 'fix.placeLocations1'
+  if (await getMeta(FLAG)) return 0
+  const [places, entries] = await Promise.all([getAllPlaces(), getAllEntries()])
+  let fixed = 0
+  for (const p of places) {
+    const linked = entries.filter((e) => e.placeId === p.id && e.location).sort((a, b) => b.time - a.time)
+    if (!linked.length || linked.some((e) => distanceM(p, e.location!) <= SAME_PLACE_M)) continue
+    const at = linked[0].location!
+    await putPlace({ ...p, lat: at.lat, lng: at.lng })
+    fixed++
+  }
+  await setMeta(FLAG, Date.now())
+  return fixed
 }

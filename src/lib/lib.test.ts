@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { commonAmount, rankPlaces, rememberPlace } from './places'
+import { commonAmount, rankPlaces, rememberPlace, repairPlaceLocations } from './places'
 import { currencyForCountry, formatCurrency, rateFromPerTwd, toTwd } from './currency'
 import { buildRoute, buildTimeline, dayStats } from './day'
 import { cleanPath, detectStays } from './stays'
@@ -301,6 +301,29 @@ describe('記住去過的店', () => {
     // 別的地方同名的店是另一家
     await rememberPlace(entry({ title: '捷運站旁咖啡', location: taipeiMain }))
     expect(await db.getAllPlaces()).toHaveLength(2)
+  })
+
+  it('回家才記帳、之後把地點改到店：記住的店跟著搬（2026-12-26 停留被叫成「名谷」）', async () => {
+    // 在家（台北車站附近）存檔，之後把地點改到 101 的店
+    const e = entry({ title: '名谷', amount: 120, location: taipeiMain })
+    const id = await rememberPlace(e)
+    await rememberPlace({ ...e, placeId: id, location: taipei101 })
+    const [p] = await db.getAllPlaces()
+    expect(p).toMatchObject({ lat: taipei101.lat, lng: taipei101.lng, visits: 1 })
+  })
+
+  it('修正舊資料：店離所有用到它的紀錄都很遠 → 搬到最近一筆紀錄的地點（只跑一次）', async () => {
+    const e = entry({ title: '名谷', amount: 120, location: taipeiMain })
+    const id = await rememberPlace(e)
+    // 舊版：紀錄改了地點，店沒跟著改
+    await db.saveEntry({ ...e, placeId: id, location: taipei101 })
+    const ok = entry({ title: '捷運站旁咖啡', location: taipeiMain })
+    await db.saveEntry({ ...ok, placeId: await rememberPlace(ok) })
+    expect(await repairPlaceLocations()).toBe(1)
+    const places = await db.getAllPlaces()
+    expect(places.find((p) => p.name === '名谷')).toMatchObject({ lat: taipei101.lat, lng: taipei101.lng })
+    expect(places.find((p) => p.name === '捷運站旁咖啡')).toMatchObject({ lat: taipeiMain.lat, lng: taipeiMain.lng })
+    expect(await repairPlaceLocations()).toBe(0)
   })
 
   it('排序：常去的優先，太遠的不列', () => {

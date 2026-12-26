@@ -6,6 +6,7 @@ import { loadRates } from './lib/rates'
 import { installAutomationHooks } from './lib/automation'
 import { setQuotaNotifier } from './lib/photoQuota'
 import { startAutoSync } from './lib/sync'
+import { repairPlaceLocations } from './lib/places'
 import { DayPage } from './pages/DayPage'
 import { EntryPage } from './pages/EntryPage'
 import { MapPage } from './pages/MapPage'
@@ -25,6 +26,7 @@ export default function App() {
     installAutomationHooks()
     setQuotaNotifier((text) => toast(text, 6000))
     startAutoSync()
+    repairPlaceLocations().catch(() => {})
   }, [])
 
   let page
