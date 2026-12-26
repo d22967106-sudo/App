@@ -18,11 +18,13 @@
 
 ## 目前狀態
 
-**2026-12-26 修：停留地點被叫成記過的店名，但位置不對（工作分支，還沒發布）：** 使用者截圖地圖卡片「名谷 → 目前位置」（當天 0 筆紀錄），說當初記帳的位置不在那。名字來源：`stayNames.ts` 先找當天附近的紀錄、再找**記住去過的店（100 m 內）**、再用查地名（Nominatim 的名字會是「文聖里 · 新北市」這種格式）→「名谷」一定是記住的店。原因：`rememberPlace` 只在第一次存檔時記店的位置，之後編輯那筆紀錄改地點（例如回家才記帳、再把地點改到店），店的位置不會跟著改。修：編輯同一筆紀錄（同 placeId）時店的位置跟著改；`repairPlaceLocations()` 啟動時跑一次（meta `fix.placeLocations1`），店離所有用到它的紀錄都超過 150 m 就搬到最近一筆紀錄的地點。測試 2 項（全部 169）。**如果那筆「名谷」紀錄本身的地點就在那裡**（存檔時 GPS 抓錯、沒改過），修正不會動它，要使用者把那筆紀錄的地點改到店（改了之後店會跟著搬）。
+**2026-12-26 發布：** 使用者說「發布」→ 先 revert 四首合成音樂那個 commit（39bb645，使用者嫌難聽；內建音樂回到已上線的單首「內建輕音樂」），再把「存紀錄失敗」修正與下面的店位置修正一起發布。Kevin MacLeod 內建配樂仍待使用者選。
+
+**2026-12-26 修：停留地點被叫成記過的店名，但位置不對（已發布）：** 使用者截圖地圖卡片「名谷 → 目前位置」（當天 0 筆紀錄），說當初記帳的位置不在那。名字來源：`stayNames.ts` 先找當天附近的紀錄、再找**記住去過的店（100 m 內）**、再用查地名（Nominatim 的名字會是「文聖里 · 新北市」這種格式）→「名谷」一定是記住的店。原因：`rememberPlace` 只在第一次存檔時記店的位置，之後編輯那筆紀錄改地點（例如回家才記帳、再把地點改到店），店的位置不會跟著改。修：編輯同一筆紀錄（同 placeId）時店的位置跟著改；`repairPlaceLocations()` 啟動時跑一次（meta `fix.placeLocations1`），店離所有用到它的紀錄都超過 150 m 就搬到最近一筆紀錄的地點。測試 2 項（全部 169）。**如果那筆「名谷」紀錄本身的地點就在那裡**（存檔時 GPS 抓錯、沒改過），修正不會動它，要使用者把那筆紀錄的地點改到店（改了之後店會跟著搬）。
 
 **2026-12-16 速度量測（沒改程式）：** 使用者轉述「工程師說網頁可以快 10 倍」，後來說只是隨口說說。量過（正式版、iPhone 13 模擬、CPU 慢 4 倍、60 天×每天 2000 點＋8 筆）：平常打開 0.3～0.4 秒、更新後第一次模擬 4G 約 1.6 秒、換頁幾乎立刻、統計頁最慢約 0.8 秒長任務。可做但沒做：拆分程式碼（主程式 1.8 MB 一個檔）、統計頁快取計算結果。
 
-**2026-12-13 修：iPhone 存紀錄失敗「The database connection is closing」：** App 放背景一陣子後 Safari 會把 IndexedDB 連線關掉，但 `getDB()` 一直回傳快取的舊連線 → 開交易就丟 InvalidStateError。改成 `getDB()` 每次先試開一個 `meta` 唯讀交易，開不了就丟掉快取重連（最多試兩次）；`openDB` 加 `terminated`（瀏覽器自己關掉連線）與 `blocking`（別的分頁要升級）時清掉快取。加測試「連線被關掉後還是存得進去」（沒修之前會失敗）。**沒發布**：使用者說「目前使用正常先不管」（2026-12-16）；工作分支上還有被嫌難聽的四首合成音樂，之後要發布時只挑這個修正（cherry-pick 2dc742a）或先把音樂處理好。
+**2026-12-13 修：iPhone 存紀錄失敗「The database connection is closing」：** App 放背景一陣子後 Safari 會把 IndexedDB 連線關掉，但 `getDB()` 一直回傳快取的舊連線 → 開交易就丟 InvalidStateError。改成 `getDB()` 每次先試開一個 `meta` 唯讀交易，開不了就丟掉快取重連（最多試兩次）；`openDB` 加 `terminated`（瀏覽器自己關掉連線）與 `blocking`（別的分頁要升級）時清掉快取。加測試「連線被關掉後還是存得進去」（沒修之前會失敗）。（2026-12-26 已發布）
 
 **2026-12-09 配樂改用 Kevin MacLeod 真人錄製的曲子（進行中）：** 使用者聽了四首合成音樂說「都很難聽，要適合旅行的輕快音樂」→ 程式合成的音色做不好，改用真的音樂。FreePD（CC0）已關站；使用者選了 Kevin MacLeod（incompetech.com，CC BY 4.0，條件是標出處：「曲名」Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0）。雲端環境新建了個人環境「App」，網路多開 incompetech.com（曲目清單 `https://incompetech.com/music/royalty-free/pieces.json`，mp3 在 `/music/royalty-free/mp3-royaltyfree/<曲名>.mp3`）。給使用者試聽 6 首（各開頭 30 秒）：Carefree、Life of Riley、Happy Alley、Carpe Diem、Beachfront Celebration、Montauk Point，**等使用者選**。之後要做：選中的曲子壓成 m4a 放進 `public/music/`（用到才下載，不要預先快取）、內建音樂改成載入這些檔案、影片結尾在出處那行加「音樂：曲名 by Kevin MacLeod（CC BY 4.0）」、拿掉合成的四首。
 

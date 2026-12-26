@@ -26,7 +26,7 @@ import { isDateKey, shiftDate, toDateKey } from '../lib/ledger'
 import { canRecordVideo, recordVideo, renderPoster, type PosterBasemap, type PosterInput, type PosterRatio, type VideoPhotoSrc, type VideoResult } from '../lib/poster'
 import { drawnDayRoute } from '../lib/dayRoute'
 import { onRouteSettingsChange } from '../lib/snap'
-import { builtinMusic, DEFAULT_TRACK, MUSIC_TRACKS, type MusicChoice } from '../lib/music'
+import { builtinMusic, type MusicChoice } from '../lib/music'
 import { AUTO_PHOTO_SEC, estimateVideoBytes, photoFractions, PHOTO_SEC_CHOICES, placeGroups, planVideo, videoBitrate } from '../lib/posterTimeline'
 import { formatBytes } from '../lib/usage'
 import {
@@ -697,7 +697,6 @@ function PosterPage({ id }: { id: string }) {
   const [withPhotos, setWithPhotos] = useState(true)
   const [music, setMusic] = useState<MusicChoice>('none')
   const [musicFile, setMusicFile] = useState<File | null>(null)
-  const [track, setTrack] = useState(DEFAULT_TRACK)
   const musicInput = useRef<HTMLInputElement>(null)
   const [basemap, setBasemap] = useState<PosterBasemap>('tea')
   const [showMoney, setShowMoney] = useState(true)
@@ -772,7 +771,7 @@ function PosterPage({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input])
 
-  useEffect(() => setVideo(null), [length, photoSec, withPhotos, music, musicFile, track])
+  useEffect(() => setVideo(null), [length, photoSec, withPhotos, music, musicFile])
 
   const record = async () => {
     if (!input || !data) return
@@ -810,7 +809,7 @@ function PosterPage({ id }: { id: string }) {
       `影片長度約 ${formatSec(plan.duration)}（錄的時候要停在這個畫面這麼久，螢幕不要關）。`,
       `預估影片大小約 ${formatBytes(estimateVideoBytes(plan, videoBitrate(plan.duration)))}（估計值，實際可能差一倍）。`,
       ...(need ? [`其中 ${need} 張照片的大圖要從雲端下載，約 ${formatBytes(need * DISPLAY_BYTES)} 流量。`] : []),
-      ...(music === 'builtin' ? [`配樂：${MUSIC_TRACKS.find((x) => x.id === track)?.name ?? ''}。`] : music === 'file' && musicFile ? [`配樂：${musicFile.name}（比影片短會重複播）。`] : []),
+      ...(music === 'builtin' ? ['配樂：內建輕音樂。'] : music === 'file' && musicFile ? [`配樂：${musicFile.name}（比影片短會重複播）。`] : []),
       '要開始錄製嗎？',
     ]
     if (!confirm(lines.join('\n\n'))) return
@@ -841,14 +840,12 @@ function PosterPage({ id }: { id: string }) {
         plan = planVideo(input.days.length, keep.map((i) => chosen[i].day), length, { photoSec, at: keep.map((i) => at[plan.photos[i].src]), group: keep.map((i) => group[plan.photos[i].src]) })
       }
       // 配樂：內建的照影片長度合成；自己的檔案解碼
-      let musicSrc: { ctx: AudioContext; buffer: AudioBuffer; loopStart?: number } | undefined
+      let musicSrc: { ctx: AudioContext; buffer: AudioBuffer } | undefined
       if (actx) {
         setPreparing('準備配樂')
         try {
-          musicSrc =
-            music === 'builtin'
-              ? { ctx: actx, ...(await builtinMusic(plan.duration, actx.sampleRate, track)) }
-              : { ctx: actx, buffer: await actx.decodeAudioData(await musicFile!.arrayBuffer()) }
+          const buffer = music === 'builtin' ? await builtinMusic(plan.duration, actx.sampleRate) : await actx.decodeAudioData(await musicFile!.arrayBuffer())
+          musicSrc = { ctx: actx, buffer }
         } catch {
           toast('音樂檔讀不出來，這次先不配樂（試試 mp3 或 m4a）', 4000)
         }
@@ -975,7 +972,7 @@ function PosterPage({ id }: { id: string }) {
                 無
               </button>
               <button aria-pressed={music === 'builtin'} disabled={isRecording} onClick={() => setMusic('builtin')}>
-                內建音樂
+                內建輕音樂
               </button>
               <button aria-pressed={music === 'file'} disabled={isRecording} onClick={() => musicInput.current?.click()}>
                 {music === 'file' && musicFile ? '換音樂檔' : '選音樂檔'}
@@ -994,18 +991,6 @@ function PosterPage({ id }: { id: string }) {
                 setMusic('file')
               }}
             />
-          </div>
-        )}
-        {mode === 'video' && music === 'builtin' && (
-          <div className="kv">
-            <span>曲子</span>
-            <div className="segmented small tracks" role="group" aria-label="內建音樂">
-              {MUSIC_TRACKS.map((t) => (
-                <button key={t.id} aria-pressed={track === t.id} disabled={isRecording} onClick={() => setTrack(t.id)}>
-                  {t.name}
-                </button>
-              ))}
-            </div>
           </div>
         )}
         {mode === 'video' && music === 'file' && musicFile && (
