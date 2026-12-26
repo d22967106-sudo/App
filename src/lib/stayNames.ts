@@ -45,13 +45,16 @@ export function namesFromLocal(stays: Stay[], entries: Entry[], places: Place[])
   }
   // 還沒名字的：記住去過的店（100 m 內最近的）；當天已經用在別的停留的名字不再用（避免「惠群 → 惠群」）
   const used = new Set(Object.values(out))
+  // 只用在「像是去店裡」的停留：不是一天的開頭／結尾（多半是家或住宿）、不超過 3 小時、60 m 內
+  // （以前 100 m 內都算，家附近的早餐店會把待在家叫成「Qburger」，2026-12-26 使用者截圖）
   for (const s of stays) {
     if (out[s.id]) continue
+    if (s.fromDayStart || s.toDayEnd || s.end - s.start > 3 * 3600_000) continue
     let best: { name: string; d: number } | null = null
     for (const p of places) {
       if (used.has(p.name)) continue
       const d = distanceM(s, p)
-      if (d <= 100 && (!best || d < best.d)) best = { name: p.name, d }
+      if (d <= 60 && (!best || d < best.d)) best = { name: p.name, d }
     }
     if (best) out[s.id] = best.name
   }

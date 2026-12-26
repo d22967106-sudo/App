@@ -431,5 +431,11 @@ describe('停留取名（2026-12-26「惠群 → 惠群」）', () => {
     const names = namesFromLocal(stays, [e], places)
     expect(names.shop).toBe('惠群')
     expect(names.home).toBeUndefined()
+    // 家附近的早餐店：待在家（一天的開頭）不會被叫成店名
+    const qb = { id: 'p2', name: 'Qburger', lat: home.lat + 0.0002, lng: home.lng, categoryId: null, recentAmounts: [], currency: 'TWD', visits: 5, lastVisit: t }
+    expect(namesFromLocal(stays, [e], [...places, qb]).home).toBeUndefined()
+    // 白天短暫停在店門口（30 分鐘、20 m 內）還是認得出來
+    const stop = { id: 'stop', lat: qb.lat, lng: qb.lng, start: t + 2 * 3600e3, end: t + 2.5 * 3600e3, fromDayStart: false, toDayEnd: false }
+    expect(namesFromLocal([...stays, stop], [e], [...places, qb]).stop).toBe('Qburger')
   })
 })
