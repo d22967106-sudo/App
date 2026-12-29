@@ -3323,3 +3323,19 @@ button:disabled {
 .settings-link small.quota-text {
   color: var(--danger);
 }
+
+/* 在地圖上調整位置：「11:30 在這裡」 */
+.leaflet-tooltip.picker-time-tip {
+  background: #D9480F;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+.leaflet-tooltip.picker-time-tip::before {
+  border-top-color: #D9480F;
+}

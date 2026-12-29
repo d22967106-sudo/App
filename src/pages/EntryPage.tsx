@@ -788,6 +788,8 @@ export function EntryPage({ id, date }: Props) {
       {pickerStart && (
         <MapPicker
           start={pickerStart}
+          date={toDateKey(time)}
+          time={time}
           onCancel={() => setPickerStart(null)}
           onConfirm={(p) => {
             setPickerStart(null)
